@@ -10,13 +10,11 @@ import streamlit as st
 
 
 def get_db_url() -> str:
-    # 1. Streamlit Cloud Secrets se URL uthao
     try:
         if "DATABASE_URL" in st.secrets:
             return st.secrets["DATABASE_URL"]
     except Exception:
         pass
-    # 2. Environment variable se URL uthao
     return os.getenv("DATABASE_URL", "")
 
 
@@ -26,7 +24,6 @@ def get_conn():
         raise RuntimeError(
             "DATABASE_URL missing! Streamlit Cloud Secrets mein DATABASE_URL lagayein."
         )
-    # Neon / Supabase ke liye SSL zaroori hota hai
     if "sslmode=" not in url:
         sep = "&" if "?" in url else "?"
         url = f"{url}{sep}sslmode=require"
@@ -101,6 +98,14 @@ def init_db():
         )
     """)
 
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS user_sessions (
+            token TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+    """)
+
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     # Seed Admin
@@ -124,6 +129,54 @@ def init_db():
     conn.close()
 
 
+# ---------- PERSISTENT LOGIN SESSIONS ----------
+def create_session_token(tenant_id: str) -> str:
+    token = secrets.token_urlsafe(24)
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute(
+        "INSERT INTO user_sessions (token, tenant_id, created_at) VALUES (%s, %s, %s)",
+        (token, tenant_id, now)
+    )
+    conn.commit()
+    cur.close()
+    conn.close()
+    return token
+
+
+def get_user_by_token(token: str, required_role: Optional[str] = None) -> Optional[Dict]:
+    if not token:
+        return None
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("""
+        SELECT u.* FROM user_sessions s
+        JOIN users u ON s.tenant_id = u.tenant_id
+        WHERE s.token = %s
+    """, (token,))
+    row = cur.fetchone()
+    cur.close()
+    conn.close()
+    if not row:
+        return None
+    if required_role and row["role"] != required_role:
+        return None
+    return dict(row)
+
+
+def delete_session_token(token: str):
+    if not token:
+        return
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("DELETE FROM user_sessions WHERE token = %s", (token,))
+    conn.commit()
+    cur.close()
+    conn.close()
+
+
+# ---------- USERS & AUTH ----------
 def register_seller(name: str, email: str, password: str, whatsapp: str = "") -> Tuple[bool, str]:
     conn = get_conn()
     cur = conn.cursor()
@@ -194,6 +247,7 @@ def get_all_sellers() -> List[Dict]:
     return [dict(r) for r in rows]
 
 
+# ---------- ACCOUNTS & REPORTS ----------
 def add_accounts(tenant_id: str, parsed_lines: List[Tuple[str, str]], submit_date: Optional[str] = None) -> Tuple[int, int]:
     now_dt = datetime.now()
     s_date = submit_date or now_dt.strftime("%Y-%m-%d")
