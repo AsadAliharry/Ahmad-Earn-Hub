@@ -4,20 +4,30 @@ from datetime import datetime
 import db
 import ocr_extractor
 
-st.set_page_config(page_title="Admin Panel | Seller Hub Pro", page_icon="🛡️", layout="wide")
+st.set_page_config(page_title="Admin Panel | Ahmad Earn Hub", page_icon="🛡️", layout="wide")
 db.init_db()
 
 if "admin_user" not in st.session_state:
     st.session_state.admin_user = None
 
+# Refresh par URL token se auto-login restore karein
+if not st.session_state.admin_user:
+    saved_token = st.query_params.get("session")
+    if saved_token:
+        restored = db.get_user_by_token(saved_token, required_role="admin")
+        if restored:
+            st.session_state.admin_user = restored
+
 # ---------- ADMIN LOGIN ----------
 if not st.session_state.admin_user:
-    st.title("🛡️ Seller Hub Pro — Admin Master Panel")
+    st.title("🛡️ Ahmad Earn Hub — Admin Master Panel")
     email = st.text_input("Admin Email", value="admin@sellerhub.pro")
     password = st.text_input("Admin Password", type="password")
     if st.button("Admin Login", type="primary"):
         user = db.authenticate(email, password, required_role="admin")
         if user:
+            token = db.create_session_token(user["tenant_id"])
+            st.query_params["session"] = token
             st.session_state.admin_user = user
             st.rerun()
         else:
@@ -28,6 +38,8 @@ if not st.session_state.admin_user:
 with st.sidebar:
     st.markdown("### 🛡️ Master Admin")
     if st.button("Logout"):
+        db.delete_session_token(st.query_params.get("session", ""))
+        st.query_params.clear()
         st.session_state.admin_user = None
         st.rerun()
 
@@ -106,7 +118,7 @@ with t_history:
     if all_accs:
         df_all = pd.DataFrame(all_accs)[["submit_date", "submit_day", "seller_name", "email", "status", "defect_reason"]]
         st.dataframe(df_all, use_container_width=True)
-        st.download_button("Download CSV", df_all.to_csv(index=False), file_name=f"sellerhub_{f_date}.csv", mime="text/csv")
+        st.download_button("Download CSV", df_all.to_csv(index=False), file_name=f"ahmad_earn_{f_date}.csv", mime="text/csv")
     else:
         st.info("Koi record nahi mila.")
 
