@@ -4,15 +4,23 @@ from datetime import datetime
 import db
 import ocr_extractor
 
-st.set_page_config(page_title="Seller Portal | Seller Hub Pro", page_icon="📦", layout="wide")
+st.set_page_config(page_title="Seller Portal | Ahmad Earn Hub", page_icon="📦", layout="wide")
 db.init_db()
 
 if "seller_user" not in st.session_state:
     st.session_state.seller_user = None
 
+# Refresh par URL token se auto-login restore karein
+if not st.session_state.seller_user:
+    saved_token = st.query_params.get("session")
+    if saved_token:
+        restored = db.get_user_by_token(saved_token, required_role="seller")
+        if restored:
+            st.session_state.seller_user = restored
+
 # ---------- LOGIN / SIGNUP ----------
 if not st.session_state.seller_user:
-    st.title("📦 Seller Hub Pro — Seller Portal")
+    st.title("📦 Ahmad Earn Hub — Seller Portal")
     tab1, tab2 = st.tabs(["Login", "New Seller Signup"])
 
     with tab1:
@@ -21,6 +29,8 @@ if not st.session_state.seller_user:
         if st.button("Login", type="primary"):
             user = db.authenticate(email, password, required_role="seller")
             if user:
+                token = db.create_session_token(user["tenant_id"])
+                st.query_params["session"] = token
                 st.session_state.seller_user = user
                 st.rerun()
             else:
@@ -51,6 +61,8 @@ with st.sidebar:
     st.caption(f"ID: `{tid}`")
     st.caption(f"Rate: **PKR {user['custom_rate']} / account**")
     if st.button("Logout"):
+        db.delete_session_token(st.query_params.get("session", ""))
+        st.query_params.clear()
         st.session_state.seller_user = None
         st.rerun()
 
