@@ -1,0 +1,116 @@
+import streamlit as st
+import pandas as pd
+from datetime import datetime
+import db
+import ocr_extractor
+
+st.set_page_config(page_title="Admin Panel | Seller Hub Pro", page_icon="🛡️", layout="wide")
+db.init_db()
+
+if "admin_user" not in st.session_state:
+    st.session_state.admin_user = None
+
+# ---------- ADMIN LOGIN ----------
+if not st.session_state.admin_user:
+    st.title("🛡️ Seller Hub Pro — Admin Master Panel")
+    email = st.text_input("Admin Email", value="admin@sellerhub.pro")
+    password = st.text_input("Admin Password", type="password")
+    if st.button("Admin Login", type="primary"):
+        user = db.authenticate(email, password, required_role="admin")
+        if user:
+            st.session_state.admin_user = user
+            st.rerun()
+        else:
+            st.error("Sirf Admin credentials allow hain.")
+    st.stop()
+
+# ---------- LOGGED IN ADMIN ----------
+with st.sidebar:
+    st.markdown("### 🛡️ Master Admin")
+    if st.button("Logout"):
+        st.session_state.admin_user = None
+        st.rerun()
+
+st.title("Admin Control Center")
+sellers = db.get_all_sellers()
+dates = db.get_available_dates()
+
+t_dispatch, t_sellers, t_history = st.tabs([
+    "🚀 Bulk Defect Report & Auto-Dispatch (OCR)",
+    "👥 Sellers & Custom Rates",
+    "🗂️ All Accounts & History"
+])
+
+with t_dispatch:
+    st.subheader("Bulk Bad Accounts Matcher (Date & Day Wise)")
+    if not dates:
+        st.info("Abhi kisi seller ne accounts upload nahi kiye.")
+    else:
+        target_date = st.selectbox("Select Date to Dispatch Report", dates, index=0)
+        reason = st.selectbox("Defect Reason", ["Verify Required", "Phone Number Required", "Disabled / Banned", "Wrong Password"])
+
+        st.markdown("##### Option A: Client ki Screenshot Upload Karein (OCR)")
+        adm_ocr = st.file_uploader("Upload Bad Accounts Image", type=["png", "jpg", "jpeg", "webp"])
+        bad_text = ""
+        if adm_ocr:
+            with st.spinner("Image scan ho rahi hai..."):
+                raw = ocr_extractor.extract_text_from_image(adm_ocr)
+                ems = ocr_extractor.extract_emails_only(raw)
+                if ems:
+                    bad_text = "\n".join(ems)
+                    st.success(f"{len(ems)} bad emails screenshot se nikal aayi hain!")
+
+        st.markdown("##### Option B: Bad Emails Paste Karein")
+        bad_input = st.text_area("Bad / Returned Emails List", value=bad_text, height=180)
+
+        if st.button("Match & Auto-Dispatch Reports to All Sellers", type="primary"):
+            bad_list = ocr_extractor.extract_emails_only(bad_input)
+            results = db.dispatch_bulk_report(bad_list, reason, target_date)
+            if results:
+                st.success(f"{len(results)} sellers ko reports dispatch ho gayi hain!")
+                st.dataframe(pd.DataFrame(results), use_container_width=True)
+            else:
+                st.warning("Is date par koi active seller accounts nahi mile.")
+
+with t_sellers:
+    st.subheader("Manage Sellers & Custom Rates")
+    if sellers:
+        s_map = {f"{s['name']} ({s['tenant_id']})": s for s in sellers}
+        selected_label = st.selectbox("Select Specific Seller", list(s_map.keys()))
+        sel = s_map[selected_label]
+
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Custom Rate (PKR)", sel["custom_rate"])
+        c2.metric("Payout Method", sel["payout_method"] or "Not set")
+        c3.metric("Account / IBAN", sel["payout_account"] or "Not set")
+
+        new_rate = st.number_input("Update Rate (PKR)", min_value=0.0, value=float(sel["custom_rate"]), step=10.0)
+        if st.button("Save Seller Rate"):
+            db.update_seller_rate(sel["tenant_id"], new_rate)
+            st.success("Rate update ho gaya!")
+            st.rerun()
+
+        st.markdown("#### Is Seller ke Accounts")
+        s_accs = db.get_accounts(tenant_id=sel["tenant_id"], include_archived=True)
+        if s_accs:
+            st.dataframe(pd.DataFrame(s_accs)[["submit_date", "submit_day", "email", "status", "defect_reason"]], use_container_width=True)
+        else:
+            st.caption("Is seller ne abhi tak koi accounts upload nahi kiye.")
+    else:
+        st.info("Abhi koi seller registered nahi hai.")
+
+with t_history:
+    st.subheader("Complete Database History (Date Filter)")
+    f_date = st.selectbox("Filter by Date", ["ALL"] + dates)
+    all_accs = db.get_accounts(submit_date=f_date, include_archived=True)
+    if all_accs:
+        df_all = pd.DataFrame(all_accs)[["submit_date", "submit_day", "seller_name", "email", "status", "defect_reason"]]
+        st.dataframe(df_all, use_container_width=True)
+        st.download_button("Download CSV", df_all.to_csv(index=False), file_name=f"sellerhub_{f_date}.csv", mime="text/csv")
+    else:
+        st.info("Koi record nahi mila.")
+
+    st.subheader("Dispatched Reports History")
+    all_reps = db.get_reports(report_date=f_date)
+    if all_reps:
+        st.dataframe(pd.DataFrame(all_reps)[["report_date", "report_day", "seller_name", "total_count", "good_count", "bad_count", "payout_amount", "status"]], use_container_width=True)
