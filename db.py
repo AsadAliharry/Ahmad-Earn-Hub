@@ -1,17 +1,36 @@
-import sqlite3
+import os
 import hashlib
 import secrets
 from datetime import datetime
 from typing import List, Dict, Optional, Tuple
 
-DB_PATH = "seller_hub_pro.db"
+import psycopg2
+from psycopg2.extras import RealDictCursor
+import streamlit as st
+
+
+def get_db_url() -> str:
+    # 1. Streamlit Cloud Secrets se URL uthao
+    try:
+        if "DATABASE_URL" in st.secrets:
+            return st.secrets["DATABASE_URL"]
+    except Exception:
+        pass
+    # 2. Environment variable se URL uthao
+    return os.getenv("DATABASE_URL", "")
 
 
 def get_conn():
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
-    return conn
+    url = get_db_url()
+    if not url:
+        raise RuntimeError(
+            "DATABASE_URL missing! Streamlit Cloud Secrets mein DATABASE_URL lagayein."
+        )
+    # Neon / Supabase ke liye SSL zaroori hota hai
+    if "sslmode=" not in url:
+        sep = "&" if "?" in url else "?"
+        url = f"{url}{sep}sslmode=require"
+    return psycopg2.connect(url, cursor_factory=RealDictCursor)
 
 
 def hash_password(password: str, salt: Optional[str] = None) -> str:
@@ -34,13 +53,13 @@ def init_db():
 
     cur.execute("""
         CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            id SERIAL PRIMARY KEY,
             tenant_id TEXT UNIQUE NOT NULL,
             name TEXT NOT NULL,
             email TEXT UNIQUE NOT NULL,
             password_hash TEXT NOT NULL,
             role TEXT NOT NULL DEFAULT 'seller',
-            custom_rate REAL NOT NULL DEFAULT 100.0,
+            custom_rate DOUBLE PRECISION NOT NULL DEFAULT 100.0,
             payout_method TEXT DEFAULT '',
             payout_account TEXT DEFAULT '',
             whatsapp TEXT DEFAULT '',
@@ -50,14 +69,14 @@ def init_db():
 
     cur.execute("""
         CREATE TABLE IF NOT EXISTS accounts (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            id SERIAL PRIMARY KEY,
             tenant_id TEXT NOT NULL,
             batch_id TEXT NOT NULL,
             email TEXT NOT NULL,
             password TEXT DEFAULT '',
             submit_date TEXT NOT NULL,
             submit_day TEXT NOT NULL,
-            status TEXT NOT NULL DEFAULT 'pending', -- pending, good, returned, archived
+            status TEXT NOT NULL DEFAULT 'pending',
             defect_reason TEXT DEFAULT '',
             created_at TEXT NOT NULL,
             UNIQUE(tenant_id, email, submit_date)
@@ -66,66 +85,74 @@ def init_db():
 
     cur.execute("""
         CREATE TABLE IF NOT EXISTS reports (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            id SERIAL PRIMARY KEY,
             tenant_id TEXT NOT NULL,
             report_date TEXT NOT NULL,
             report_day TEXT NOT NULL,
             total_count INTEGER NOT NULL,
             good_count INTEGER NOT NULL,
             bad_count INTEGER NOT NULL,
-            rate_applied REAL NOT NULL,
-            payout_amount REAL NOT NULL,
-            status TEXT NOT NULL, -- all_good, has_defects, paid
+            rate_applied DOUBLE PRECISION NOT NULL,
+            payout_amount DOUBLE PRECISION NOT NULL,
+            status TEXT NOT NULL,
             message TEXT NOT NULL,
             bad_emails_json TEXT DEFAULT '',
             created_at TEXT NOT NULL
         )
     """)
 
-    # Seed Admin (sirf agar mojood na ho)
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    cur.execute("SELECT id FROM users WHERE email = ?", ("admin@sellerhub.pro",))
+
+    # Seed Admin
+    cur.execute("SELECT id FROM users WHERE email = %s", ("admin@sellerhub.pro",))
     if not cur.fetchone():
         cur.execute("""
             INSERT INTO users (tenant_id, name, email, password_hash, role, custom_rate, created_at)
-            VALUES (?, ?, ?, ?, 'admin', 0.0, ?)
+            VALUES (%s, %s, %s, %s, 'admin', 0.0, %s)
         """, ("TENANT-ADMIN", "Master Admin", "admin@sellerhub.pro", hash_password("admin123"), now))
 
-    # Demo Seller seed
-    cur.execute("SELECT id FROM users WHERE email = ?", ("ali@sellerhub.pro",))
+    # Seed Demo Seller
+    cur.execute("SELECT id FROM users WHERE email = %s", ("ali@sellerhub.pro",))
     if not cur.fetchone():
         cur.execute("""
             INSERT INTO users (tenant_id, name, email, password_hash, role, custom_rate, payout_method, payout_account, whatsapp, created_at)
-            VALUES (?, ?, ?, ?, 'seller', 120.0, 'JazzCash', '0300-1234567', '923001234567', ?)
+            VALUES (%s, %s, %s, %s, 'seller', 120.0, 'JazzCash', '0300-1234567', '923001234567', %s)
         """, ("TENANT-SLR-1001", "Ali Raza", "ali@sellerhub.pro", hash_password("seller123"), now))
 
     conn.commit()
+    cur.close()
     conn.close()
 
 
 def register_seller(name: str, email: str, password: str, whatsapp: str = "") -> Tuple[bool, str]:
     conn = get_conn()
+    cur = conn.cursor()
     try:
         email = email.strip().lower()
         if email == "admin@sellerhub.pro":
             return False, "Ye email reserved hai."
         tenant_id = f"TENANT-SLR-{secrets.randbelow(9000) + 1000}"
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        conn.execute("""
+        cur.execute("""
             INSERT INTO users (tenant_id, name, email, password_hash, role, custom_rate, whatsapp, created_at)
-            VALUES (?, ?, ?, ?, 'seller', 100.0, ?, ?)
+            VALUES (%s, %s, %s, %s, 'seller', 100.0, %s, %s)
         """, (tenant_id, name.strip(), email, hash_password(password), whatsapp.strip(), now))
         conn.commit()
         return True, "Account ban gaya! Ab login karein."
-    except sqlite3.IntegrityError:
+    except psycopg2.errors.UniqueViolation:
+        conn.rollback()
         return False, "Ye email pehle se registered hai."
     finally:
+        cur.close()
         conn.close()
 
 
 def authenticate(email: str, password: str, required_role: Optional[str] = None) -> Optional[Dict]:
     conn = get_conn()
-    row = conn.execute("SELECT * FROM users WHERE email = ?", (email.strip().lower(),)).fetchone()
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM users WHERE email = %s", (email.strip().lower(),))
+    row = cur.fetchone()
+    cur.close()
     conn.close()
     if not row:
         return None
@@ -138,24 +165,31 @@ def authenticate(email: str, password: str, required_role: Optional[str] = None)
 
 def update_payout_profile(tenant_id: str, method: str, account: str, whatsapp: str):
     conn = get_conn()
-    conn.execute("""
-        UPDATE users SET payout_method = ?, payout_account = ?, whatsapp = ?
-        WHERE tenant_id = ?
+    cur = conn.cursor()
+    cur.execute("""
+        UPDATE users SET payout_method = %s, payout_account = %s, whatsapp = %s
+        WHERE tenant_id = %s
     """, (method.strip(), account.strip(), whatsapp.strip(), tenant_id))
     conn.commit()
+    cur.close()
     conn.close()
 
 
 def update_seller_rate(tenant_id: str, rate: float):
     conn = get_conn()
-    conn.execute("UPDATE users SET custom_rate = ? WHERE tenant_id = ?", (float(rate), tenant_id))
+    cur = conn.cursor()
+    cur.execute("UPDATE users SET custom_rate = %s WHERE tenant_id = %s", (float(rate), tenant_id))
     conn.commit()
+    cur.close()
     conn.close()
 
 
 def get_all_sellers() -> List[Dict]:
     conn = get_conn()
-    rows = conn.execute("SELECT * FROM users WHERE role = 'seller' ORDER BY name ASC").fetchall()
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM users WHERE role = 'seller' ORDER BY name ASC")
+    rows = cur.fetchall()
+    cur.close()
     conn.close()
     return [dict(r) for r in rows]
 
@@ -168,34 +202,41 @@ def add_accounts(tenant_id: str, parsed_lines: List[Tuple[str, str]], submit_dat
     created_at = now_dt.strftime("%Y-%m-%d %H:%M:%S")
 
     conn = get_conn()
+    cur = conn.cursor()
     added = 0
     skipped = 0
     for em, pw in parsed_lines:
         em_clean = em.strip().lower()
         if not em_clean or "@" not in em_clean:
             continue
-        try:
-            conn.execute("""
-                INSERT INTO accounts (tenant_id, batch_id, email, password, submit_date, submit_day, status, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
-            """, (tenant_id, batch_id, em_clean, pw.strip(), s_date, s_day, created_at))
+        cur.execute("""
+            INSERT INTO accounts (tenant_id, batch_id, email, password, submit_date, submit_day, status, created_at)
+            VALUES (%s, %s, %s, %s, %s, %s, 'pending', %s)
+            ON CONFLICT (tenant_id, email, submit_date) DO NOTHING
+        """, (tenant_id, batch_id, em_clean, pw.strip(), s_date, s_day, created_at))
+        if cur.rowcount == 1:
             added += 1
-        except sqlite3.IntegrityError:
+        else:
             skipped += 1
     conn.commit()
+    cur.close()
     conn.close()
     return added, skipped
 
 
 def get_available_dates() -> List[str]:
     conn = get_conn()
-    rows = conn.execute("SELECT DISTINCT submit_date FROM accounts ORDER BY submit_date DESC").fetchall()
+    cur = conn.cursor()
+    cur.execute("SELECT DISTINCT submit_date FROM accounts ORDER BY submit_date DESC")
+    rows = cur.fetchall()
+    cur.close()
     conn.close()
     return [r["submit_date"] for r in rows]
 
 
 def get_accounts(tenant_id: Optional[str] = None, submit_date: Optional[str] = None, include_archived: bool = True) -> List[Dict]:
     conn = get_conn()
+    cur = conn.cursor()
     q = """
         SELECT a.*, u.name as seller_name, u.custom_rate, u.whatsapp
         FROM accounts a
@@ -204,15 +245,17 @@ def get_accounts(tenant_id: Optional[str] = None, submit_date: Optional[str] = N
     """
     params = []
     if tenant_id:
-        q += " AND a.tenant_id = ?"
+        q += " AND a.tenant_id = %s"
         params.append(tenant_id)
     if submit_date and submit_date != "ALL":
-        q += " AND a.submit_date = ?"
+        q += " AND a.submit_date = %s"
         params.append(submit_date)
     if not include_archived:
         q += " AND a.status != 'archived'"
     q += " ORDER BY a.submit_date DESC, a.id DESC"
-    rows = conn.execute(q, params).fetchall()
+    cur.execute(q, params)
+    rows = cur.fetchall()
+    cur.close()
     conn.close()
     return [dict(r) for r in rows]
 
@@ -223,21 +266,24 @@ def dispatch_bulk_report(bad_emails: List[str], reason: str, target_date: str) -
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     conn = get_conn()
-    sellers_in_date = conn.execute("""
+    cur = conn.cursor()
+    cur.execute("""
         SELECT DISTINCT a.tenant_id, u.name, u.custom_rate, u.whatsapp
         FROM accounts a
         JOIN users u ON a.tenant_id = u.tenant_id
-        WHERE a.submit_date = ? AND a.status != 'archived'
-    """, (target_date,)).fetchall()
+        WHERE a.submit_date = %s AND a.status != 'archived'
+    """, (target_date,))
+    sellers_in_date = cur.fetchall()
 
     results = []
     for s in sellers_in_date:
         tid = s["tenant_id"]
         rate = float(s["custom_rate"])
-        accs = conn.execute("""
+        cur.execute("""
             SELECT id, email FROM accounts
-            WHERE tenant_id = ? AND submit_date = ? AND status != 'archived'
-        """, (tid, target_date)).fetchall()
+            WHERE tenant_id = %s AND submit_date = %s AND status != 'archived'
+        """, (tid, target_date))
+        accs = cur.fetchall()
 
         matched_bad = []
         good_ids = []
@@ -250,13 +296,13 @@ def dispatch_bulk_report(bad_emails: List[str], reason: str, target_date: str) -
                 good_ids.append(a["id"])
 
         if bad_ids:
-            conn.executemany(
-                "UPDATE accounts SET status = 'returned', defect_reason = ? WHERE id = ?",
+            cur.executemany(
+                "UPDATE accounts SET status = 'returned', defect_reason = %s WHERE id = %s",
                 [(reason, aid) for aid in bad_ids]
             )
         if good_ids:
-            conn.executemany(
-                "UPDATE accounts SET status = 'good', defect_reason = '' WHERE id = ?",
+            cur.executemany(
+                "UPDATE accounts SET status = 'good', defect_reason = '' WHERE id = %s",
                 [(aid,) for aid in good_ids]
             )
 
@@ -271,9 +317,9 @@ def dispatch_bulk_report(bad_emails: List[str], reason: str, target_date: str) -
         else:
             msg = f"Report ({target_date} - {day_name}): Total {total_c} | Good: {good_c} | Returned/Bad: {bad_c} ({reason})."
 
-        conn.execute("""
+        cur.execute("""
             INSERT INTO reports (tenant_id, report_date, report_day, total_count, good_count, bad_count, rate_applied, payout_amount, status, message, bad_emails_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """, (tid, target_date, day_name, total_c, good_c, bad_c, rate, payout, status, msg, "\n".join(matched_bad), now))
 
         results.append({
@@ -289,12 +335,14 @@ def dispatch_bulk_report(bad_emails: List[str], reason: str, target_date: str) -
         })
 
     conn.commit()
+    cur.close()
     conn.close()
     return results
 
 
 def get_reports(tenant_id: Optional[str] = None, report_date: Optional[str] = None) -> List[Dict]:
     conn = get_conn()
+    cur = conn.cursor()
     q = """
         SELECT r.*, u.name as seller_name, u.whatsapp
         FROM reports r
@@ -303,23 +351,26 @@ def get_reports(tenant_id: Optional[str] = None, report_date: Optional[str] = No
     """
     params = []
     if tenant_id:
-        q += " AND r.tenant_id = ?"
+        q += " AND r.tenant_id = %s"
         params.append(tenant_id)
     if report_date and report_date != "ALL":
-        q += " AND r.report_date = ?"
+        q += " AND r.report_date = %s"
         params.append(report_date)
     q += " ORDER BY r.id DESC"
-    rows = conn.execute(q, params).fetchall()
+    cur.execute(q, params)
+    rows = cur.fetchall()
+    cur.close()
     conn.close()
     return [dict(r) for r in rows]
 
 
 def archive_seller_day(tenant_id: str, target_date: str):
-    """Seller ki screen clean karta hai lekin Admin History mein data safe rakhta hai."""
     conn = get_conn()
-    conn.execute("""
+    cur = conn.cursor()
+    cur.execute("""
         UPDATE accounts SET status = 'archived'
-        WHERE tenant_id = ? AND submit_date = ?
+        WHERE tenant_id = %s AND submit_date = %s
     """, (tenant_id, target_date))
     conn.commit()
+    cur.close()
     conn.close()
