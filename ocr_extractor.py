@@ -3,7 +3,6 @@ from typing import List, Tuple
 from PIL import Image, ImageOps
 import pytesseract
 
-
 EMAIL_REGEX = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")
 
 
@@ -14,9 +13,6 @@ def extract_text_from_image(uploaded_file) -> str:
 
 
 def parse_account_lines(raw_text: str) -> List[Tuple[str, str]]:
-    """
-    email:password | email|password | sirf email ko parse karta hai.
-    """
     results = []
     seen = set()
     for line in raw_text.splitlines():
