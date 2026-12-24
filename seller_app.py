@@ -399,7 +399,7 @@ elif page == "Payout Profile":
         if ok:
             user["payout_method"] = method
             user["payout_account"] = acc_no
-            user["whatsapp"] = "".join(ch for ch in wa if ch.isdigit())
+            user["whatsapp"] = db.normalize_whatsapp(wa)
             st.success(msg)
         else:
             st.error(msg)
