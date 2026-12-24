@@ -142,7 +142,7 @@ if "admin_nav_jump" in st.session_state:
 with st.sidebar:
     brand()
     st.markdown('<div class="eyebrow">MANAGEMENT</div>', unsafe_allow_html=True)
-    page = st.radio("Admin navigation", ["Overview","Bulk Dispatch","Seller Management","Database History"], key="admin_nav", label_visibility="collapsed")
+    page = st.radio("Admin navigation", ["Overview","Bulk Dispatch","Seller Management","Payout Requests","Database History"], key="admin_nav", label_visibility="collapsed")
     st.markdown("---")
     st.markdown("**🛡️ Master Admin**")
     st.caption("Administrator access")
@@ -262,8 +262,31 @@ elif page == "Seller Management":
                 db.delete_seller_completely(sel["tenant_id"])
                 st.success(f'{sel["name"]} ka account aur sara data delete ho gaya!')
                 st.rerun()
-        st.markdown("### Seller accounts")
-        s_accs = db.get_accounts(tenant_id=sel["tenant_id"],include_archived=True)
+        st.markdown("### Daily seller performance")
+        seller_dates = sorted({x["submit_date"] for x in db.get_accounts(tenant_id=sel["tenant_id"],include_archived=True)}, reverse=True)
+        if seller_dates:
+            chosen_day = st.selectbox("Select submission date", seller_dates, key=f"seller_day_{sel['tenant_id']}")
+            day_accounts = db.get_accounts(tenant_id=sel["tenant_id"], submit_date=chosen_day, include_archived=True)
+            day_total = len(day_accounts)
+            day_good = sum(1 for x in day_accounts if x["status"] == "good")
+            day_returned = sum(1 for x in day_accounts if x["status"] == "returned")
+            day_pending = sum(1 for x in day_accounts if x["status"] == "pending")
+            d1,d2,d3,d4 = st.columns(4)
+            d1.metric("Total", day_total)
+            d2.metric("Good", day_good)
+            d3.metric("Returned", day_returned)
+            d4.metric("Pending", day_pending)
+            st.markdown("#### Returned accounts & reasons")
+            returned_rows = [x for x in day_accounts if x["status"] == "returned"]
+            if returned_rows:
+                st.dataframe(pd.DataFrame(returned_rows)[["email","defect_reason"]], use_container_width=True, hide_index=True)
+            else:
+                st.success("Is date par koi returned account nahi.")
+            st.markdown("### Seller accounts")
+            s_accs = day_accounts
+        else:
+            st.info("Is seller ka abhi koi account record nahi.")
+            s_accs = []
         if s_accs:
             df_s = pd.DataFrame(s_accs)[["submit_date","submit_day","email","status","defect_reason"]]
             st.dataframe(df_s,use_container_width=True,hide_index=True)
@@ -279,6 +302,35 @@ elif page == "Seller Management":
     else: st.info("Abhi koi seller registered nahi hai.")
     st.markdown("</div>",unsafe_allow_html=True)
 
+elif page == "Payout Requests":
+    st.markdown('<div class="hero"><h2>Seller payout requests</h2><p>Verify payout requests, then mark them paid only after payment has been completed.</p></div>', unsafe_allow_html=True)
+    requests = db.get_payout_requests()
+    if not requests:
+        st.info("Abhi koi payout request nahi aayi.")
+    else:
+        for req in requests:
+            status_label = req["status"].replace("_", " ").title()
+            with st.expander(f'#{req["id"]} · {req["seller_name"]} · PKR {float(req["amount"]):,.2f} · {status_label}', expanded=req["status"] in ("pending","verified")):
+                c1,c2,c3 = st.columns(3)
+                c1.metric("Requested amount", f'PKR {float(req["amount"]):,.2f}')
+                c2.metric("Status", status_label)
+                c3.metric("Requested at", req["created_at"])
+                st.write(f'**Payout method:** {req.get("payout_method") or "Not set"}')
+                st.write(f'**Account / Wallet:** {req.get("payout_account") or "Not set"}')
+                note = st.text_input("Admin note (optional)", value=req.get("admin_note") or "", key=f'payout_note_{req["id"]}')
+                if req["status"] == "pending":
+                    if st.button("Verify request", key=f'verify_payout_{req["id"]}', type="primary"):
+                        ok, msg = db.update_payout_request(req["id"], "verify", note)
+                        st.success(msg) if ok else st.error(msg)
+                        st.rerun()
+                elif req["status"] == "verified":
+                    st.warning("Verified — payment abhi confirm nahi hui. Transfer complete hone ke baad hi Paid karein.")
+                    if st.button("Mark as Paid", key=f'paid_payout_{req["id"]}', type="primary"):
+                        ok, msg = db.update_payout_request(req["id"], "paid", note)
+                        st.success(msg) if ok else st.error(msg)
+                        st.rerun()
+                else:
+                    st.success(f'Paid on {req.get("paid_at") or "date unavailable"}')
 elif page == "Database History":
     st.markdown('<div class="hero"><h2>Database history</h2><p>Filter account records by date, export data and review dispatched report history.</p></div>',unsafe_allow_html=True)
     st.markdown('<div class="panel">',unsafe_allow_html=True)
