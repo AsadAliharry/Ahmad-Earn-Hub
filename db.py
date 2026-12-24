@@ -415,6 +415,8 @@ def add_accounts(tenant_id: str, parsed_lines: List[Tuple[str, str]], submit_dat
             em_clean = em.strip().lower()
             if not em_clean or "@" not in em_clean:
                 continue
+            # Serialize the same email across every seller/date to prevent concurrent double-payment.
+            cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (em_clean,))
             # Same seller + same date: keep one account row, but create a private admin alert.
             cur.execute("""
                 SELECT id, tenant_id, submit_date, status
@@ -457,8 +459,12 @@ def add_accounts(tenant_id: str, parsed_lines: List[Tuple[str, str]], submit_dat
                        COALESCE(r.payout_amount, 0) AS previous_payout,
                        COALESCE(r.payout_status, 'unpaid') AS previous_payout_status
                 FROM accounts a
-                LEFT JOIN reports r
-                  ON r.tenant_id = a.tenant_id AND r.report_date = a.submit_date
+                LEFT JOIN (
+                    SELECT DISTINCT ON (tenant_id, report_date)
+                           tenant_id, report_date, id, good_count, bad_count,
+                           payout_amount, payout_status
+                    FROM reports ORDER BY tenant_id, report_date, id DESC
+                ) r ON r.tenant_id = a.tenant_id AND r.report_date = a.submit_date
                 WHERE a.email = %s
                 ORDER BY a.id DESC
                 LIMIT 1
