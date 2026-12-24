@@ -328,22 +328,23 @@ elif page == "Bulk Dispatch":
                     st.rerun()
 
         st.markdown("### Live Order Dashboard")
-        live_rows = db.get_order_accounts(selected_order)
-        if live_rows:
-            live_df = pd.DataFrame(live_rows)
-            live_df["Good"] = live_df["status"].eq("good").astype(int)
-            live_df["Bad"] = live_df["status"].eq("returned").astype(int)
-            dash = live_df.groupby(["tenant_id", "seller_name", "submit_date", "custom_rate"], as_index=False).agg(
-                Total=("email", "count"), Good=("Good", "sum"), Bad=("Bad", "sum"))
-            dash["Payment PKR"] = dash["Good"] * dash["custom_rate"]
+        dashboard_rows = db.get_order_dispatch_dashboard(selected_order)
+        if dashboard_rows:
+            dash = pd.DataFrame(dashboard_rows)
+            dash = dash.rename(columns={
+                "seller": "Seller", "date": "Submission Date", "total": "Total",
+                "good": "Good", "bad": "Bad", "rate": "Price / Account (PKR)",
+                "payout": "Payment PKR", "status": "Report Status",
+                "payout_status": "Payout Status",
+            })
             st.dataframe(
-                dash.rename(columns={"seller_name": "Seller", "submit_date": "Submission Date", "custom_rate": "Price / Account (PKR)"}).drop(columns=["tenant_id"]),
+                dash.drop(columns=["report_id"], errors="ignore"),
                 use_container_width=True,
                 hide_index=True,
             )
-            st.caption("Dashboard mein sirf selected Order Number ke sellers hain. Payment = Good accounts × seller ka per-account rate. Duplicate/Pending accounts payable Good mein count nahi hote.")
+            st.caption("Payment shown here is calculated from Good accounts. Admin verification and the existing payout process are still required.")
         else:
-            st.info("Is Order Number ke liye accounts nahi milin.")
+            st.info("No report has been sent in this Order Number's current dashboard cycle. Historical reports remain saved in Seller Reports & History and the database.")
 
 elif page == "Seller Management":
     st.markdown('<div class="hero"><h2>Seller management</h2><p>Review seller profiles, update custom rates and manage seller records.</p></div>',unsafe_allow_html=True)
