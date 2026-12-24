@@ -106,6 +106,22 @@ def init_db():
         )
     """)
 
+    cur.execute("ALTER TABLE reports ADD COLUMN IF NOT EXISTS payout_status TEXT NOT NULL DEFAULT 'unpaid'")
+
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS payout_requests (
+            id SERIAL PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            amount DOUBLE PRECISION NOT NULL,
+            report_ids INTEGER[] NOT NULL DEFAULT '{}',
+            status TEXT NOT NULL DEFAULT 'pending',
+            created_at TEXT NOT NULL,
+            verified_at TEXT DEFAULT '',
+            paid_at TEXT DEFAULT '',
+            admin_note TEXT DEFAULT ''
+        )
+    """)
+
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     # Seed Admin
@@ -457,6 +473,141 @@ def get_reports(tenant_id: Optional[str] = None, report_date: Optional[str] = No
     cur.close()
     conn.close()
     return [dict(r) for r in rows]
+
+
+
+@st.cache_data(ttl=15, show_spinner=False)
+def get_payout_requests(tenant_id: Optional[str] = None) -> List[Dict]:
+    conn = get_conn()
+    cur = conn.cursor()
+    q = """
+        SELECT p.*, u.name AS seller_name, u.email AS seller_email,
+               u.payout_method, u.payout_account
+        FROM payout_requests p
+        JOIN users u ON p.tenant_id = u.tenant_id
+        WHERE 1=1
+    """
+    params = []
+    if tenant_id:
+        q += " AND p.tenant_id = %s"
+        params.append(tenant_id)
+    q += " ORDER BY p.id DESC"
+    cur.execute(q, params)
+    rows = cur.fetchall()
+    cur.close()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def get_payout_summary(tenant_id: str) -> Dict:
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("""
+        SELECT COALESCE(SUM(payout_amount), 0) AS available_amount,
+               COUNT(*) AS report_count
+        FROM reports
+        WHERE tenant_id = %s AND payout_status = 'unpaid'
+    """, (tenant_id,))
+    row = cur.fetchone() or {}
+    cur.execute("""
+        SELECT COALESCE(SUM(payout_amount), 0) AS requested_amount
+        FROM reports WHERE tenant_id = %s AND payout_status = 'requested'
+    """, (tenant_id,))
+    requested = cur.fetchone() or {}
+    cur.execute("""
+        SELECT COALESCE(SUM(payout_amount), 0) AS paid_amount
+        FROM reports WHERE tenant_id = %s AND payout_status = 'paid'
+    """, (tenant_id,))
+    paid = cur.fetchone() or {}
+    cur.close()
+    conn.close()
+    return {
+        "available_amount": float(row.get("available_amount") or 0),
+        "available_reports": int(row.get("report_count") or 0),
+        "requested_amount": float(requested.get("requested_amount") or 0),
+        "paid_amount": float(paid.get("paid_amount") or 0),
+    }
+
+
+def create_payout_request(tenant_id: str) -> Tuple[bool, str]:
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute("""
+            SELECT id, payout_amount FROM reports
+            WHERE tenant_id = %s AND payout_status = 'unpaid'
+            ORDER BY report_date, id FOR UPDATE
+        """, (tenant_id,))
+        rows = cur.fetchall()
+        if not rows:
+            conn.rollback()
+            return False, "Abhi koi unpaid balance available nahi hai."
+        report_ids = [int(r["id"]) for r in rows]
+        amount = round(sum(float(r["payout_amount"]) for r in rows), 2)
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        cur.execute("""
+            INSERT INTO payout_requests (tenant_id, amount, report_ids, status, created_at)
+            VALUES (%s, %s, %s, 'pending', %s) RETURNING id
+        """, (tenant_id, amount, report_ids, now))
+        request_id = cur.fetchone()["id"]
+        cur.execute("""
+            UPDATE reports SET payout_status = 'requested'
+            WHERE tenant_id = %s AND id = ANY(%s)
+        """, (tenant_id, report_ids))
+        conn.commit()
+        st.cache_data.clear()
+        return True, f"Payout request #{request_id} submit ho gayi. Amount: PKR {amount:,.2f}. TAT: 24 hours."
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
+def update_payout_request(request_id: int, action: str, admin_note: str = "") -> Tuple[bool, str]:
+    if action not in ("verify", "paid"):
+        return False, "Invalid payout action."
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT * FROM payout_requests WHERE id = %s FOR UPDATE", (request_id,))
+        req = cur.fetchone()
+        if not req:
+            conn.rollback()
+            return False, "Payout request nahi mili."
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        if action == "verify":
+            if req["status"] != "pending":
+                conn.rollback()
+                return False, "Sirf pending request verify ho sakti hai."
+            cur.execute("""
+                UPDATE payout_requests SET status = 'verified', verified_at = %s, admin_note = %s
+                WHERE id = %s
+            """, (now, admin_note.strip(), request_id))
+            message = "Request verified. Payment ke baad Mark Paid karein."
+        else:
+            if req["status"] != "verified":
+                conn.rollback()
+                return False, "Paid mark karne se pehle request verify karein."
+            cur.execute("""
+                UPDATE payout_requests SET status = 'paid', paid_at = %s, admin_note = %s
+                WHERE id = %s
+            """, (now, admin_note.strip(), request_id))
+            cur.execute("""
+                UPDATE reports SET payout_status = 'paid'
+                WHERE tenant_id = %s AND id = ANY(%s)
+            """, (req["tenant_id"], req["report_ids"]))
+            message = "Payment marked as paid."
+        conn.commit()
+        st.cache_data.clear()
+        return True, message
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
 
 
 def archive_seller_day(tenant_id: str, target_date: str):
