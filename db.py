@@ -33,6 +33,22 @@ def get_conn():
     return psycopg2.connect(url, cursor_factory=RealDictCursor)
 
 
+def _ensure_order_dispatch_schema(cur) -> None:
+    """Idempotently ensure order-dispatch tables exist on the active DATABASE_URL."""
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS order_dispatch_batches (
+            id BIGSERIAL PRIMARY KEY,
+            order_number TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active',
+            created_at TEXT NOT NULL,
+            reset_at TEXT DEFAULT ''
+        )
+    """)
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_order_dispatch_batches_active ON order_dispatch_batches (order_number, status, id DESC)")
+    cur.execute("ALTER TABLE reports ADD COLUMN IF NOT EXISTS dispatch_batch_id BIGINT")
+    cur.execute("ALTER TABLE seller_broadcast_reports ADD COLUMN IF NOT EXISTS dispatch_batch_id BIGINT")
+
+
 def normalize_whatsapp(value: str) -> str:
     """Normalize WhatsApp numbers for wa.me links; convert Pakistani 03xx numbers to 92xx."""
     digits = "".join(ch for ch in (value or "") if ch.isdigit())
@@ -1013,6 +1029,7 @@ def get_order_dispatch_dashboard(order_number: str) -> List[Dict]:
     """Return only reports belonging to the currently active dashboard cycle."""
     conn = get_conn()
     cur = conn.cursor()
+    _ensure_order_dispatch_schema(cur)
     cur.execute("""
         SELECT id FROM order_dispatch_batches
         WHERE order_number = %s AND status = 'active'
@@ -1040,6 +1057,7 @@ def reset_order_dispatch_dashboard(order_number: str) -> Tuple[bool, str]:
     """Close the selected order's current dashboard cycle and start a clean one; keep history."""
     conn = get_conn()
     cur = conn.cursor()
+    _ensure_order_dispatch_schema(cur)
     now = datetime.now(PKT).strftime("%Y-%m-%d %H:%M:%S")
     try:
         cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("ORDER-DISPATCH:" + order_number,))
@@ -1079,6 +1097,7 @@ def reset_order_dispatch_dashboard(order_number: str) -> Tuple[bool, str]:
 def dispatch_order_reports(order_number: str) -> Tuple[bool, str, List[Dict]]:
     """Create one date-specific report per seller within an Admin-selected order number."""
     conn = get_conn(); cur = conn.cursor()
+    _ensure_order_dispatch_schema(cur)
     now = datetime.now(PKT).strftime("%Y-%m-%d %H:%M:%S")
     try:
         cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("ORDER-DISPATCH:" + order_number,))
