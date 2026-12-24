@@ -304,17 +304,19 @@ elif page == "Reports & History":
                     mime="application/pdf",
                     key=f'receipt_pdf_{r["id"]}'
                 )
-                report_accounts = db.get_accounts(tenant_id=tid, submit_date=r["report_date"], include_archived=True)
-                good_emails = [x["email"] for x in report_accounts if x["status"] == "good"]
+                report_lists = db.get_report_account_lists(tid, r["report_date"])
+                good_emails = report_lists["good_emails"]
                 if good_emails:
                     good_text = "\n".join(good_emails)
                     st.markdown(f"**Good / Approved Accounts ({len(good_emails)}):**")
                     st.code(good_text, language=None)
                     st.download_button("📄 Download Good List (TXT)", data=good_text, file_name=f'good_{r["report_date"]}.txt', mime="text/plain", key=f'dl_good_{r["id"]}')
-                if r["bad_emails_json"]:
+                bad_lines = report_lists["bad_lines"]
+                if bad_lines:
+                    bad_text = "\n".join(bad_lines)
                     st.markdown("**Returned / Bad Emails (with Reason):**")
-                    st.code(r["bad_emails_json"], language=None)
-                    st.download_button("📄 Download Returned List (TXT)", data=r["bad_emails_json"], file_name=f'returned_{r["report_date"]}.txt', mime="text/plain", key=f'dl_bad_{r["id"]}')
+                    st.code(bad_text, language=None)
+                    st.download_button("📄 Download Returned List (TXT)", data=bad_text, file_name=f'returned_{r["report_date"]}.txt', mime="text/plain", key=f'dl_bad_{r["id"]}')
                 if st.button("Clear Today's View (Save to Admin History)", key=f'arch_{r["id"]}'):
                     db.archive_seller_day(tid, r["report_date"])
                     st.success("Report clear ho gayi aur Admin History mein safe ho gayi!")
