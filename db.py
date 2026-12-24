@@ -569,131 +569,21 @@ def get_accounts(tenant_id: Optional[str] = None, submit_date: Optional[str] = N
 
 
 def dispatch_bulk_report(bad_email_reasons: Dict[str, str], default_reason: str, target_date: str) -> List[Dict]:
-    """Create no more than one report per seller/date, including concurrent clicks."""
+    """Backward-compatible safe wrapper: never treats unlisted accounts as Good."""
     bad_map = {
-        k.strip().lower(): (v.strip() if v and v.strip() else default_reason)
-        for k, v in bad_email_reasons.items() if k.strip()
+        email.strip().lower(): (reason.strip() if reason and reason.strip() else default_reason)
+        for email, reason in (bad_email_reasons or {}).items() if email and email.strip()
     }
-    day_name = datetime.strptime(target_date, "%Y-%m-%d").strftime("%A")
-    now = datetime.now(PKT).strftime("%Y-%m-%d %H:%M:%S")
-    conn = get_conn()
-    cur = conn.cursor()
-    results = []
-    try:
-        # All dispatches for this date serialize across Streamlit workers/instances.
-        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (target_date,))
-        cur.execute("""
-            SELECT DISTINCT a.tenant_id, u.name, u.custom_rate, u.whatsapp
-            FROM accounts a
-            JOIN users u ON a.tenant_id = u.tenant_id
-            WHERE a.submit_date = %s AND a.status != 'archived'
-            ORDER BY u.name
-        """, (target_date,))
-        sellers_in_date = cur.fetchall()
-
-        for seller in sellers_in_date:
-            tid = seller["tenant_id"]
-            cur.execute("""
-                SELECT id, payout_amount, good_count, bad_count, total_count
-                FROM reports
-                WHERE tenant_id = %s AND report_date = %s
-                ORDER BY id ASC LIMIT 1
-            """, (tid, target_date))
-            existing = cur.fetchone()
-            if existing:
-                results.append({
-                    "seller": seller["name"],
-                    "tenant_id": tid,
-                    "total": existing["total_count"],
-                    "good": existing["good_count"],
-                    "bad": existing["bad_count"],
-                    "payout": float(existing["payout_amount"]),
-                    "status": "already_dispatched",
-                    "already_dispatched": True,
-                    "message": f'Report #{existing["id"]} pehle se maujood hai; duplicate report nahi banayi.'
-                })
-                continue
-
-            rate = float(seller["custom_rate"])
-            cur.execute("""
-                SELECT id, email, status FROM accounts
-                WHERE tenant_id = %s AND submit_date = %s AND status != 'archived'
-                ORDER BY id FOR UPDATE
-            """, (tid, target_date))
-            account_rows = cur.fetchall()
-            bad_lines = []
-            good_ids = []
-            bad_updates = []
-            for account in account_rows:
-                email_lower = account["email"].lower()
-                if account["status"] == "duplicate":
-                    bad_lines.append(f'{account["email"]} — DUPLICATE: excluded from payable good accounts')
-                elif email_lower in bad_map:
-                    reason = bad_map[email_lower]
-                    bad_lines.append(f'{account["email"]} — {reason}')
-                    bad_updates.append((reason, account["id"]))
-                else:
-                    good_ids.append(account["id"])
-
-            if bad_updates:
-                cur.executemany(
-                    "UPDATE accounts SET status = 'returned', defect_reason = %s WHERE id = %s",
-                    bad_updates
-                )
-            if good_ids:
-                cur.executemany(
-                    "UPDATE accounts SET status = 'good', defect_reason = '' WHERE id = %s",
-                    [(account_id,) for account_id in good_ids]
-                )
-
-            total_count = len(account_rows)
-            bad_count = len(bad_lines)
-            good_count = len(good_ids)
-            payout = round(good_count * rate, 2)
-            # Duplicate rows affect payable totals but their identity is never exposed in seller reports.
-            seller_visible_bad_lines = [line for line in bad_lines if "DUPLICATE:" not in line]
-            report_status = "has_defects" if bad_count else "all_good"
-            if bad_count == 0:
-                message = f"All Good! ({target_date} - {day_name}) aapke tamam {total_count} accounts clear hain. Admin se report/payment le lein."
-            else:
-                message = f"Report ({target_date} - {day_name}): Total {total_count} | Good: {good_count} | Returned/Bad: {bad_count}."
-
-            cur.execute("""
-                INSERT INTO reports (
-                    tenant_id, report_date, report_day, total_count, good_count,
-                    bad_count, rate_applied, payout_amount, status, message,
-                    bad_emails_json, created_at
-                )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                RETURNING id
-            """, (
-                tid, target_date, day_name, total_count, good_count, bad_count,
-                rate, payout, report_status, message, "\n".join(seller_visible_bad_lines), now
-            ))
-            report_id = cur.fetchone()["id"]
-            results.append({
-                "seller": seller["name"],
-                "tenant_id": tid,
-                "total": total_count,
-                "good": good_count,
-                "bad": bad_count,
-                "payout": payout,
-                "status": report_status,
-                "already_dispatched": False,
-                "report_id": report_id,
-                "whatsapp": seller["whatsapp"],
-                "message": message
-            })
-
-        conn.commit()
-        st.cache_data.clear()
+    update_account_verification(target_date, [], bad_map)
+    ok, message, results = dispatch_verified_reports(target_date)
+    if ok:
         return results
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        cur.close()
-        conn.close()
+    return [{
+        "seller": "Verification pending",
+        "status": "pending_verification",
+        "already_dispatched": False,
+        "message": message
+    }]
 
 
 def get_date_verification_summary(target_date: str) -> Dict:
@@ -702,7 +592,14 @@ def get_date_verification_summary(target_date: str) -> Dict:
     cur.execute("""
         SELECT COUNT(*) AS total_count,
                COUNT(DISTINCT tenant_id) AS seller_count,
-               COUNT(*) FILTER (WHERE status = 'pending' OR status = 'archived') AS pending_count,
+               COUNT(*) FILTER (
+                   WHERE status IN ('pending', 'archived')
+                     AND NOT EXISTS (
+                         SELECT 1 FROM reports r
+                         WHERE r.tenant_id = accounts.tenant_id
+                           AND r.report_date = accounts.submit_date
+                     )
+               ) AS pending_count,
                COUNT(*) FILTER (WHERE status = 'good') AS good_count,
                COUNT(*) FILTER (WHERE status = 'returned') AS bad_count,
                COUNT(*) FILTER (WHERE status = 'duplicate') AS duplicate_count
