@@ -247,6 +247,36 @@ def get_all_sellers() -> List[Dict]:
     return [dict(r) for r in rows]
 
 
+def delete_seller_completely(tenant_id: str):
+    """Seller ka account, login, sessions, accounts aur reports hamesha ke liye delete karein."""
+    if tenant_id == "TENANT-ADMIN":
+        return
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("DELETE FROM user_sessions WHERE tenant_id = %s", (tenant_id,))
+    cur.execute("DELETE FROM accounts WHERE tenant_id = %s", (tenant_id,))
+    cur.execute("DELETE FROM reports WHERE tenant_id = %s", (tenant_id,))
+    cur.execute("DELETE FROM users WHERE tenant_id = %s AND role = 'seller'", (tenant_id,))
+    conn.commit()
+    cur.close()
+    conn.close()
+
+
+def delete_records_by_date(target_date: str):
+    """Kisi khas date ke tamam accounts aur reports delete karein."""
+    conn = get_conn()
+    cur = conn.cursor()
+    if target_date == "ALL":
+        cur.execute("DELETE FROM accounts")
+        cur.execute("DELETE FROM reports")
+    else:
+        cur.execute("DELETE FROM accounts WHERE submit_date = %s", (target_date,))
+        cur.execute("DELETE FROM reports WHERE report_date = %s", (target_date,))
+    conn.commit()
+    cur.close()
+    conn.close()
+
+
 # ---------- ACCOUNTS & REPORTS ----------
 def add_accounts(tenant_id: str, parsed_lines: List[Tuple[str, str]], submit_date: Optional[str] = None) -> Tuple[int, int]:
     now_dt = datetime.now()
@@ -314,8 +344,12 @@ def get_accounts(tenant_id: Optional[str] = None, submit_date: Optional[str] = N
     return [dict(r) for r in rows]
 
 
-def dispatch_bulk_report(bad_emails: List[str], reason: str, target_date: str) -> List[Dict]:
-    bad_set = {e.strip().lower() for e in bad_emails if e.strip()}
+def dispatch_bulk_report(bad_email_reasons: Dict[str, str], default_reason: str, target_date: str) -> List[Dict]:
+    """
+    Har bad email ke liye uski makhsoos wajah (defect reason) save hoti hai.
+    bad_email_reasons = {"abc@gmail.com": "Verify Required", "xyz@gmail.com": "Wrong Password"}
+    """
+    bad_map = {k.strip().lower(): (v.strip() if v and v.strip() else default_reason) for k, v in bad_email_reasons.items() if k.strip()}
     day_name = datetime.strptime(target_date, "%Y-%m-%d").strftime("%A")
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -339,20 +373,22 @@ def dispatch_bulk_report(bad_emails: List[str], reason: str, target_date: str) -
         """, (tid, target_date))
         accs = cur.fetchall()
 
-        matched_bad = []
+        matched_bad_lines = []
         good_ids = []
-        bad_ids = []
+        bad_updates = []
         for a in accs:
-            if a["email"].lower() in bad_set:
-                matched_bad.append(a["email"])
-                bad_ids.append(a["id"])
+            em_low = a["email"].lower()
+            if em_low in bad_map:
+                em_reason = bad_map[em_low]
+                matched_bad_lines.append(f"{a['email']} — {em_reason}")
+                bad_updates.append((em_reason, a["id"]))
             else:
                 good_ids.append(a["id"])
 
-        if bad_ids:
+        if bad_updates:
             cur.executemany(
                 "UPDATE accounts SET status = 'returned', defect_reason = %s WHERE id = %s",
-                [(reason, aid) for aid in bad_ids]
+                bad_updates
             )
         if good_ids:
             cur.executemany(
@@ -361,7 +397,7 @@ def dispatch_bulk_report(bad_emails: List[str], reason: str, target_date: str) -
             )
 
         total_c = len(accs)
-        bad_c = len(matched_bad)
+        bad_c = len(matched_bad_lines)
         good_c = total_c - bad_c
         payout = round(good_c * rate, 2)
         status = "has_defects" if bad_c > 0 else "all_good"
@@ -369,12 +405,12 @@ def dispatch_bulk_report(bad_emails: List[str], reason: str, target_date: str) -
         if bad_c == 0:
             msg = f"All Good! ({target_date} - {day_name}) aapke tamam {total_c} accounts clear hain. Admin se report/payment le lein."
         else:
-            msg = f"Report ({target_date} - {day_name}): Total {total_c} | Good: {good_c} | Returned/Bad: {bad_c} ({reason})."
+            msg = f"Report ({target_date} - {day_name}): Total {total_c} | Good: {good_c} | Returned/Bad: {bad_c}."
 
         cur.execute("""
             INSERT INTO reports (tenant_id, report_date, report_day, total_count, good_count, bad_count, rate_applied, payout_amount, status, message, bad_emails_json, created_at)
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        """, (tid, target_date, day_name, total_c, good_c, bad_c, rate, payout, status, msg, "\n".join(matched_bad), now))
+        """, (tid, target_date, day_name, total_c, good_c, bad_c, rate, payout, status, msg, "\n".join(matched_bad_lines), now))
 
         results.append({
             "seller": s["name"],
