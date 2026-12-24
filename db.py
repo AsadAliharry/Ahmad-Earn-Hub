@@ -38,6 +38,8 @@ def normalize_whatsapp(value: str) -> str:
     digits = "".join(ch for ch in (value or "") if ch.isdigit())
     if len(digits) == 11 and digits.startswith("0"):
         digits = "92" + digits[1:]
+    elif len(digits) == 10 and digits.startswith("3"):
+        digits = "92" + digits
     return digits
 
 
