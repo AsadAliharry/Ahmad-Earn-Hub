@@ -1107,8 +1107,12 @@ def get_daily_archive(target_date: str = "ALL") -> List[Dict]:
     query = """
         SELECT a.submit_date, a.tenant_id, u.name AS seller_name, u.whatsapp,
                COUNT(*) AS total_count,
-               COUNT(*) FILTER (WHERE a.status = 'good') AS good_count,
-               COUNT(*) FILTER (WHERE a.status = 'returned') AS bad_count,
+               CASE WHEN COUNT(*) FILTER (WHERE a.status = 'archived') > 0
+                    THEN COALESCE(MAX(r.good_count), 0)
+                    ELSE COUNT(*) FILTER (WHERE a.status = 'good') END AS good_count,
+               CASE WHEN COUNT(*) FILTER (WHERE a.status = 'archived') > 0
+                    THEN COALESCE(MAX(r.bad_count), 0)
+                    ELSE COUNT(*) FILTER (WHERE a.status = 'returned') END AS bad_count,
                COUNT(*) FILTER (WHERE a.status = 'duplicate') AS duplicate_count,
                COUNT(*) FILTER (WHERE a.status = 'pending') AS pending_count,
                COALESCE(MAX(r.payout_amount), 0) AS payout_amount,
@@ -1127,7 +1131,8 @@ def get_daily_archive(target_date: str = "ALL") -> List[Dict]:
         "LEFT JOIN reports r ON r.tenant_id = a.tenant_id AND r.report_date = a.submit_date",
         """LEFT JOIN (
             SELECT DISTINCT ON (tenant_id, report_date)
-                   tenant_id, report_date, id, payout_amount, payout_status
+                   tenant_id, report_date, id, good_count, bad_count,
+                   payout_amount, payout_status
             FROM reports ORDER BY tenant_id, report_date, id DESC
         ) r ON r.tenant_id = a.tenant_id AND r.report_date = a.submit_date"""
     )
