@@ -368,8 +368,10 @@ elif page == "Chat with Admin":
             left.markdown(f'**{message["sender_name"]}** · {"You" if is_seller else "Admin"}')
             right.caption(message["created_at"])
             st.write(message["message"])
-    seller_message = st.text_area("Write a message", key="seller_admin_chat_message", height=110, placeholder="Accounts, report, payment ya kisi bhi issue ke baare mein likhein...")
-    if st.button("Send message to Admin", type="primary"):
+    with st.form("seller_admin_chat_form", clear_on_submit=True):
+        seller_message = st.text_area("Write a message", height=110, placeholder="Accounts, report, payment ya kisi bhi issue ke baare mein likhein...")
+        send_seller_message = st.form_submit_button("Send message to Admin", type="primary")
+    if send_seller_message:
         ok, msg = db.send_seller_chat_message(tid, tid, "seller", seller_message)
         st.success(msg) if ok else st.warning(msg)
         if ok:
