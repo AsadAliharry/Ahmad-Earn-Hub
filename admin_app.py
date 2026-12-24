@@ -213,16 +213,28 @@ if page == "Overview":
             st.session_state["admin_nav_jump"]="Database History"; st.rerun()
 
 elif page == "Bulk Dispatch":
-    st.markdown('<div class="hero"><h2>Bulk defect report & auto-dispatch</h2><p>Match returned accounts by date and automatically send report results to the relevant sellers.</p></div>',unsafe_allow_html=True)
+    st.markdown('<div class="hero"><h2>Verification progress & bulk seller reports</h2><p>Save Good/Bad checks over multiple days. Unchecked accounts stay Pending and cannot be paid or dispatched as Good.</p></div>',unsafe_allow_html=True)
     st.markdown('<div class="panel">',unsafe_allow_html=True)
-    st.subheader("Bulk bad accounts matcher")
+    st.subheader("1 · Select submission date")
     if not dates:
         st.info("Abhi kisi seller ne accounts upload nahi kiye.")
     else:
-        target_date = st.selectbox("Select date to dispatch report",dates,index=0)
-        default_reason = st.selectbox("Default defect reason (agar kisi email ke samne alag wajah na ho)",["Verify Required","Phone Number Required","Disabled / Banned","Wrong Password"])
-        st.markdown("### Option A · Upload screenshot (OCR)")
-        adm_ocr = st.file_uploader("Upload Bad Accounts Image",type=["png","jpg","jpeg","webp"])
+        target_date = st.selectbox("Submission date to verify", dates, index=0)
+        summary = db.get_date_verification_summary(target_date)
+        st.markdown("### Verification status")
+        v1,v2,v3,v4,v5 = st.columns(5)
+        v1.metric("Submitted", summary["total_count"])
+        v2.metric("Good", summary["good_count"])
+        v3.metric("Bad", summary["bad_count"])
+        v4.metric("Duplicates", summary["duplicate_count"])
+        v5.metric("Still pending", summary["pending_count"])
+        st.info("Aap aaj, kal ya parson jitne accounts check karein, unki Good aur Bad lists save karte rahein. Jo email abhi list mein nahi, woh Pending rahegi — automatically Good nahi hogi.")
+
+        default_reason = st.selectbox("Default defect reason", ["Verify Required","Phone Number Required","Disabled / Banned","Wrong Password"])
+        st.markdown("### 2 · Save verification progress")
+        good_input = st.text_area("Good / Approved emails (one email per line)", height=130, key=f"good_accounts_{target_date}", placeholder="good1@example.com\ngood2@example.com")
+        st.markdown("#### Bad accounts · OCR or paste")
+        adm_ocr = st.file_uploader("Upload Bad Accounts Image", type=["png","jpg","jpeg","webp"], key=f"bad_ocr_{target_date}")
         bad_text = ""
         if adm_ocr:
             with st.spinner("Image scan ho rahi hai..."):
@@ -231,17 +243,26 @@ elif page == "Bulk Dispatch":
                 if ems:
                     bad_text = "\n".join(ems)
                     st.success(f"{len(ems)} bad emails screenshot se nikal aayi hain!")
-        st.markdown("### Option B · Paste returned emails")
-        st.caption("Format example: email1@gmail.com | Verify Required")
-        bad_input = st.text_area("Bad / Returned Emails List",value=bad_text,height=190)
-        if st.button("Match & auto-dispatch reports to all sellers",type="primary"):
-            bad_map = parse_bad_emails_with_reasons(bad_input,default_reason)
-            results = db.dispatch_bulk_report(bad_map,default_reason,target_date)
-            if results:
-                created = sum(1 for item in results if not item.get("already_dispatched"))
-                skipped = len(results) - created
-                st.success(f"{created} new seller reports create hui hain. {skipped} existing reports duplicate hone se safely skip ki gayi.")
-                st.dataframe(pd.DataFrame(results),use_container_width=True,hide_index=True)
+        bad_input = st.text_area("Bad / Returned emails (email | reason)", value=bad_text, height=150, key=f"bad_accounts_{target_date}", placeholder="bad1@example.com | Disabled / Banned")
+        if st.button("Save checked accounts only", type="primary"):
+            good_emails = [email.lower() for email in EMAIL_RE.findall(good_input or "")]
+            bad_map = parse_bad_emails_with_reasons(bad_input, default_reason)
+            if not good_emails and not bad_map:
+                st.warning("Pehle checked Good ya Bad emails enter karein.")
+            else:
+                saved = db.update_account_verification(target_date, good_emails, bad_map)
+                st.success(f'Progress saved: {saved["good_updated"]} Good and {saved["bad_updated"]} Bad account records updated. Unchecked accounts are still Pending.')
+                st.rerun()
+
+        st.markdown("### 3 · Finalize and dispatch all seller reports")
+        current_summary = db.get_date_verification_summary(target_date)
+        if current_summary["pending_count"]:
+            st.warning(f'{current_summary["pending_count"]} accounts abhi Pending hain. Final reports aur payment calculations tab tak dispatch nahi hongi jab tak sab non-duplicate accounts verify na ho jayein.')
+        if st.button("Send all seller reports for this date", type="primary", disabled=current_summary["pending_count"] > 0):
+            ok, message, results = db.dispatch_verified_reports(target_date)
+            if ok and results:
+                st.success(message)
+                st.dataframe(pd.DataFrame(results), use_container_width=True, hide_index=True)
                 st.markdown("### Seller WhatsApp report links")
                 for item in results:
                     phone = db.normalize_whatsapp(item.get("whatsapp") or "")
@@ -250,8 +271,9 @@ elif page == "Bulk Dispatch":
                         st.markdown(f'- **{item["seller"]}** · [Open WhatsApp report](https://wa.me/{phone}?text={quote(msg)})')
                     elif not phone:
                         st.caption(f'{item["seller"]}: WhatsApp number missing.')
-            else: st.warning("Is date par koi active seller accounts nahi mile.")
-    st.markdown("</div>",unsafe_allow_html=True)
+            else:
+                st.warning(message)
+    st.markdown("</div>", unsafe_allow_html=True)
 
 elif page == "Seller Management":
     st.markdown('<div class="hero"><h2>Seller management</h2><p>Review seller profiles, update custom rates and manage seller records.</p></div>',unsafe_allow_html=True)
