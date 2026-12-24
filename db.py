@@ -326,11 +326,33 @@ def update_payout_profile(tenant_id: str, method: str, account: str, whatsapp: s
 def update_seller_rate(tenant_id: str, rate: float):
     conn = get_conn()
     cur = conn.cursor()
-    cur.execute("UPDATE users SET custom_rate = %s WHERE tenant_id = %s", (float(rate), tenant_id))
+    cur.execute("UPDATE users SET custom_rate = %s WHERE tenant_id = %s AND role = 'seller'", (float(rate), tenant_id))
     conn.commit()
     cur.close()
     conn.close()
     st.cache_data.clear()
+
+
+def update_seller_whatsapp(tenant_id: str, whatsapp: str) -> Tuple[bool, str]:
+    clean_whatsapp = "".join(ch for ch in (whatsapp or "") if ch.isdigit())
+    if len(clean_whatsapp) < 10 or len(clean_whatsapp) > 15:
+        return False, "Valid WhatsApp number country code ke sath required hai."
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute("UPDATE users SET whatsapp = %s WHERE tenant_id = %s AND role = 'seller'", (clean_whatsapp, tenant_id))
+        if cur.rowcount != 1:
+            conn.rollback()
+            return False, "Seller record nahi mila."
+        conn.commit()
+        st.cache_data.clear()
+        return True, "Seller WhatsApp number update ho gaya."
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
 
 
 @st.cache_data(ttl=15, show_spinner=False)
@@ -1058,6 +1080,15 @@ def get_daily_archive(target_date: str = "ALL") -> List[Dict]:
     if target_date and target_date != "ALL":
         query += " AND a.submit_date = %s"
         params.append(target_date)
+    query = query.replace(
+        "LEFT JOIN reports r ON r.tenant_id = a.tenant_id AND r.report_date = a.submit_date",
+        """LEFT JOIN (
+            SELECT tenant_id, report_date, MAX(id) AS id,
+                   MAX(payout_amount) AS payout_amount,
+                   MAX(payout_status) AS payout_status
+            FROM reports GROUP BY tenant_id, report_date
+        ) r ON r.tenant_id = a.tenant_id AND r.report_date = a.submit_date"""
+    )
     query += " GROUP BY a.submit_date, a.tenant_id, u.name, u.whatsapp ORDER BY a.submit_date DESC, u.name"
     cur.execute(query, params)
     rows = cur.fetchall()
