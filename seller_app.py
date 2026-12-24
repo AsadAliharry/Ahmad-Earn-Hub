@@ -5,12 +5,19 @@ import db
 import ocr_extractor
 
 st.set_page_config(page_title="Seller Portal | Ahmad Earn Hub", page_icon="📦", layout="wide")
-db.init_db()
+
+
+@st.cache_resource
+def setup_db():
+    db.init_db()
+    return True
+
+
+setup_db()
 
 if "seller_user" not in st.session_state:
     st.session_state.seller_user = None
 
-# Refresh par URL token se auto-login restore karein
 if not st.session_state.seller_user:
     saved_token = st.query_params.get("session")
     if saved_token:
