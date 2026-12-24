@@ -362,12 +362,12 @@ elif page == "Seller Management":
             d3.metric("Returned", day_returned)
             d4.metric("Pending", day_pending)
             d5.metric("Duplicates", day_duplicates)
-            st.markdown("#### Returned accounts & reasons")
-            returned_rows = [x for x in day_accounts if x["status"] == "returned"]
+            st.markdown("#### Bad / Duplicate accounts & reasons")
+            returned_rows = db.get_bad_accounts_for_giving_report(chosen_day, sel["tenant_id"])
             if returned_rows:
-                st.dataframe(pd.DataFrame(returned_rows)[["email","defect_reason"]], use_container_width=True, hide_index=True)
+                st.dataframe(pd.DataFrame(returned_rows)[["email","status","defect_reason"]], use_container_width=True, hide_index=True)
             else:
-                st.success("Is date par koi returned account nahi.")
+                st.success("Is date par koi bad ya duplicate account nahi.")
             st.markdown("### Seller accounts")
             s_accs = day_accounts
         else:
