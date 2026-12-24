@@ -33,6 +33,14 @@ def get_conn():
     return psycopg2.connect(url, cursor_factory=RealDictCursor)
 
 
+def normalize_whatsapp(value: str) -> str:
+    """Normalize WhatsApp numbers for wa.me links; convert Pakistani 03xx numbers to 92xx."""
+    digits = "".join(ch for ch in (value or "") if ch.isdigit())
+    if len(digits) == 11 and digits.startswith("0"):
+        digits = "92" + digits[1:]
+    return digits
+
+
 def hash_password(password: str, salt: Optional[str] = None) -> str:
     salt = salt or secrets.token_hex(8)
     dk = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 100_000)
@@ -255,7 +263,7 @@ def delete_session_token(token: str):
 def register_seller(name: str, email: str, password: str, whatsapp: str = "") -> Tuple[bool, str]:
     clean_name = (name or "").strip()
     clean_email = (email or "").strip().lower()
-    clean_whatsapp = "".join(ch for ch in (whatsapp or "") if ch.isdigit())
+    clean_whatsapp = normalize_whatsapp(whatsapp)
     if not clean_name or not clean_email or not password:
         return False, "Name, email aur password required hain."
     if len(password) < 8:
@@ -302,7 +310,7 @@ def authenticate(email: str, password: str, required_role: Optional[str] = None)
 
 
 def update_payout_profile(tenant_id: str, method: str, account: str, whatsapp: str) -> Tuple[bool, str]:
-    clean_whatsapp = "".join(ch for ch in (whatsapp or "") if ch.isdigit())
+    clean_whatsapp = normalize_whatsapp(whatsapp)
     if len(clean_whatsapp) < 10 or len(clean_whatsapp) > 15:
         return False, "Valid WhatsApp number lazmi hai (country code ke sath)."
     conn = get_conn()
@@ -334,7 +342,7 @@ def update_seller_rate(tenant_id: str, rate: float):
 
 
 def update_seller_whatsapp(tenant_id: str, whatsapp: str) -> Tuple[bool, str]:
-    clean_whatsapp = "".join(ch for ch in (whatsapp or "") if ch.isdigit())
+    clean_whatsapp = normalize_whatsapp(whatsapp)
     if len(clean_whatsapp) < 10 or len(clean_whatsapp) > 15:
         return False, "Valid WhatsApp number country code ke sath required hai."
     conn = get_conn()
