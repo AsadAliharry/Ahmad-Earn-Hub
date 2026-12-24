@@ -550,25 +550,34 @@ elif page == "Seller Chat":
                 st.rerun()
 
 elif page == "Admin Reports":
-    st.markdown('<div class="hero"><h2>Seller Account Reports</h2><p>Choose a submission date and account status, then send each seller their own account list.</p></div>', unsafe_allow_html=True)
-    broadcast_dates = db.get_available_dates()
-    if not broadcast_dates:
+    st.markdown('<div class="hero"><h2>Seller Account Reports</h2><p>Select a submission date and mail status. Each seller receives only their own accounts for that date.</p></div>', unsafe_allow_html=True)
+    report_dates = db.get_available_dates()
+    if not report_dates:
         st.info("Abhi kisi seller ne accounts upload nahi kiye.")
     else:
-        broadcast_date = st.selectbox("Submission date", broadcast_dates, key="seller_broadcast_date")
-        status_options = ["All statuses", "Good", "Bad / Returned", "Pending", "Duplicate", "Archived"]
-        broadcast_status = st.selectbox("Include account status", status_options, key="seller_broadcast_status")
-        preview_rows = db.get_seller_broadcast_preview(broadcast_date, broadcast_status)
-        if preview_rows:
-            preview_df = pd.DataFrame(preview_rows)
-            preview_df = preview_df.rename(columns={"seller_name": "Seller", "email": "Account email", "status": "Status", "defect_reason": "Reason"})
-            st.caption(f'{len(preview_rows)} matching accounts across {preview_df["Seller"].nunique()} sellers.')
-            st.dataframe(preview_df[["Seller", "Account email", "Status", "Reason"]], use_container_width=True, hide_index=True)
-            st.warning("Har seller ko sirf uske apne accounts ki report milegi. Duplicate detection ki internal details sellers se hidden rahengi.")
-            if st.button("Send report to all matching sellers", type="primary", use_container_width=True):
-                ok, message, results = db.send_seller_broadcast_report(broadcast_date, broadcast_status)
-                st.success(message) if ok else st.warning(message)
-                if ok:
-                    st.dataframe(pd.DataFrame(results), use_container_width=True, hide_index=True)
+        report_date = st.selectbox("Mails submission date", report_dates, key="seller_broadcast_date")
+        status_options = ["All statuses", "Good", "Bad / Returned", "Pending", "Duplicate"]
+        report_status = st.selectbox("Mail status", status_options, key="seller_broadcast_status")
+        report_rows = db.get_seller_broadcast_preview(report_date, report_status)
+        if report_rows:
+            report_df = pd.DataFrame(report_rows).rename(columns={
+                "seller_name": "Seller",
+                "email": "Email",
+                "status": "Status",
+                "defect_reason": "Reason"
+            })
+            st.caption(f'{len(report_rows)} mails found across {report_df["Seller"].nunique()} sellers for {report_date}.')
+            st.dataframe(report_df[["Seller", "Email", "Status", "Reason"]], use_container_width=True, hide_index=True)
+            st.info("Send karne par har seller ko sirf uski apni emails ki date-wise report milegi. Internal duplicate flags sellers ko reveal nahi honge.")
+            if st.button("Send report to all sellers", type="primary", use_container_width=True, key="send_seller_broadcast"):
+                try:
+                    ok, message, results = db.send_seller_broadcast_report(report_date, report_status)
+                    if ok:
+                        st.success(message)
+                        st.dataframe(pd.DataFrame(results), use_container_width=True, hide_index=True)
+                    else:
+                        st.warning(message)
+                except Exception as exc:
+                    st.error(f"Report send nahi ho saki: {exc}")
         else:
-            st.info("Is date aur status ke liye koi account nahi mila.")
+            st.info("Is date aur status ke liye koi mail nahi mili.")
