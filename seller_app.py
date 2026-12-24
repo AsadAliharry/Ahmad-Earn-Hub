@@ -6,6 +6,67 @@ import ocr_extractor
 
 st.set_page_config(page_title="Seller Portal | Ahmad Earn Hub", page_icon="📦", layout="wide")
 
+# ---------- SELLER THEME (VISUAL ONLY) ----------
+st.markdown(
+    """
+    <style>
+    :root {
+        --seller-ink: #16352d;
+        --seller-muted: #647b72;
+        --seller-green: #087f5b;
+        --seller-green-dark: #066448;
+        --seller-mint: #e9f7f0;
+        --seller-line: #dcebe3;
+    }
+    .stApp {
+        background: linear-gradient(135deg, #f5fbf7 0%, #eef8f2 48%, #f8fbfa 100%);
+        color: var(--seller-ink);
+    }
+    [data-testid="stHeader"] { background: rgba(245, 251, 247, .88); }
+    [data-testid="stSidebar"] {
+        background: linear-gradient(180deg, #e4f4eb 0%, #f2faf5 100%);
+        border-right: 1px solid var(--seller-line);
+    }
+    [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p { color: #24483b; }
+    h1, h2, h3 { color: #153f32 !important; letter-spacing: -.025em; }
+    [data-testid="stTabs"] [role="tablist"] {
+        gap: .45rem; border-bottom: 1px solid var(--seller-line);
+    }
+    [data-testid="stTabs"] button[role="tab"] {
+        border-radius: 10px 10px 0 0; padding: .65rem 1rem;
+        color: #557267; font-weight: 650;
+    }
+    [data-testid="stTabs"] button[aria-selected="true"] {
+        color: #087f5b; background: #e4f5eb;
+        border-bottom: 3px solid #0b956b;
+    }
+    .stButton > button, .stDownloadButton > button {
+        border-radius: 10px; border: 1px solid #0b805d;
+        background: linear-gradient(135deg, #0b956b, #087653);
+        color: white; font-weight: 650; min-height: 2.65rem;
+        box-shadow: 0 3px 9px rgba(8, 127, 91, .13);
+    }
+    .stButton > button:hover, .stDownloadButton > button:hover {
+        border-color: #066448; background: #066448; color: white;
+    }
+    [data-testid="stTextInput"] input, [data-testid="stTextArea"] textarea,
+    [data-testid="stSelectbox"] div[data-baseweb="select"] > div,
+    [data-testid="stNumberInput"] input {
+        border-radius: 9px; border-color: #cfe2d7; background: #fff;
+    }
+    [data-testid="stAlert"] { border-radius: 12px; }
+    [data-testid="stExpander"] {
+        border: 1px solid var(--seller-line); border-radius: 12px;
+        background: rgba(255,255,255,.82);
+    }
+    [data-testid="stDataFrame"] { border: 1px solid var(--seller-line); border-radius: 12px; overflow: hidden; }
+    hr { border-color: var(--seller-line); }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+
 
 @st.cache_resource
 def setup_db():
