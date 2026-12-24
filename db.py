@@ -148,6 +148,18 @@ def init_db():
         VALUES (1, '1', %s) ON CONFLICT (id) DO NOTHING
     """, (datetime.now(PKT).strftime("%Y-%m-%d %H:%M:%S"),))
     cur.execute("CREATE INDEX IF NOT EXISTS idx_accounts_order_number ON accounts (order_number, submit_date, tenant_id)")
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS app_schema_migrations (
+            migration_key TEXT PRIMARY KEY,
+            applied_at TEXT NOT NULL
+        )
+    """)
+    cur.execute("SELECT 1 FROM app_schema_migrations WHERE migration_key = 'legacy_order_numbers_v1'")
+    if not cur.fetchone():
+        cur.execute("UPDATE accounts SET order_number = 'LEGACY-' || submit_date WHERE order_number = '1'")
+        cur.execute("INSERT INTO app_schema_migrations (migration_key, applied_at) VALUES ('legacy_order_numbers_v1', %s)",
+                    (datetime.now(PKT).strftime("%Y-%m-%d %H:%M:%S"),))
+
 
     cur.execute("ALTER TABLE reports ADD COLUMN IF NOT EXISTS payout_status TEXT NOT NULL DEFAULT 'unpaid'")
 
