@@ -61,6 +61,72 @@ st.markdown(
     }
     [data-testid="stDataFrame"] { border: 1px solid var(--seller-line); border-radius: 12px; overflow: hidden; }
     hr { border-color: var(--seller-line); }
+    
+    /* Full seller UI skin: all controls and surfaces */
+    [data-testid="stAppViewContainer"] { background: transparent; }
+    [data-testid="stMainBlockContainer"] { padding-top: 2rem; padding-bottom: 3rem; }
+    [data-testid="stVerticalBlockBorderWrapper"], [data-testid="stForm"],
+    [data-testid="stFileUploader"], [data-testid="stExpander"],
+    [data-testid="stMetric"], [data-testid="stAlert"] {
+        border-radius: 14px !important;
+    }
+    .stButton > button, .stDownloadButton > button,
+    [data-testid="stFormSubmitButton"] button,
+    [data-testid="stPopover"] button {
+        width: 100%; min-height: 2.7rem; border-radius: 10px !important;
+        border: 1px solid #087653 !important;
+        background: linear-gradient(135deg, #0b956b 0%, #087653 100%) !important;
+        color: #fff !important; font-weight: 700 !important;
+        transition: all .18s ease; box-shadow: 0 4px 12px rgba(8,127,91,.16);
+    }
+    .stButton > button:hover, .stDownloadButton > button:hover,
+    [data-testid="stFormSubmitButton"] button:hover,
+    [data-testid="stPopover"] button:hover {
+        background: linear-gradient(135deg, #087f5b, #055b43) !important;
+        border-color: #055b43 !important; transform: translateY(-1px);
+    }
+    .stButton > button:focus-visible, .stDownloadButton > button:focus-visible {
+        outline: 3px solid rgba(11,149,107,.28) !important; outline-offset: 2px;
+    }
+    .stButton > button:disabled, .stDownloadButton > button:disabled {
+        background: #b8d7c8 !important; color: #f7fffa !important;
+        border-color: #b8d7c8 !important; box-shadow: none;
+    }
+    input, textarea, [data-baseweb="select"] > div,
+    [data-testid="stDateInput"] input, [data-testid="stTimeInput"] input {
+        border-radius: 10px !important; border-color: #c8dfd2 !important;
+        background: #fff !important; color: #16352d !important;
+    }
+    input:focus, textarea:focus, [data-baseweb="select"] > div:focus-within {
+        border-color: #0b956b !important; box-shadow: 0 0 0 2px rgba(11,149,107,.13) !important;
+    }
+    [data-testid="stFileUploader"] section {
+        background: #f5fbf7; border: 1px dashed #8ebda4; border-radius: 12px;
+    }
+    [data-testid="stFileUploader"] button {
+        background: #e3f4e9 !important; color: #087653 !important;
+        border: 1px solid #b9ddc8 !important; border-radius: 8px !important;
+    }
+    [data-testid="stCheckbox"] label, [data-testid="stRadio"] label {
+        color: #24483b !important;
+    }
+    [data-testid="stCheckbox"] input:checked + div,
+    [data-testid="stRadio"] input:checked + div { background: #0b956b !important; border-color: #0b956b !important; }
+    [data-testid="stDataFrame"], [data-testid="stTable"] {
+        border: 1px solid #dcebe3 !important; border-radius: 12px !important;
+        background: #fff; overflow: hidden;
+    }
+    [data-testid="stCode"], pre {
+        border: 1px solid #dcebe3 !important; border-radius: 10px !important;
+        background: #f2f8f4 !important; color: #1a3c30 !important;
+    }
+    [data-testid="stAlert"] { border: 1px solid #dcebe3; }
+    [data-testid="stExpander"] summary { color: #174936; font-weight: 650; }
+    [data-testid="stMetric"] { background: rgba(255,255,255,.88); border: 1px solid #dcebe3; }
+    [data-testid="stMetricLabel"], [data-testid="stMetricValue"] { color: #174936 !important; }
+    a { color: #087f5b !important; }
+    ::selection { background: #bdebd2; color: #123b2b; }
+
     </style>
     """,
     unsafe_allow_html=True,
