@@ -122,6 +122,36 @@ def init_db():
         )
     """)
 
+    # Seller/admin conversation records, isolated per seller tenant.
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS seller_chat_messages (
+            id BIGSERIAL PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            sender_tenant_id TEXT NOT NULL,
+            sender_role TEXT NOT NULL CHECK (sender_role IN ('seller', 'admin')),
+            sender_name TEXT NOT NULL,
+            message TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+    """)
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_seller_chat_tenant_id ON seller_chat_messages (tenant_id, id)")
+
+    # Private admin-to-admin report sharing. Optional attachments live in PostgreSQL.
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS admin_reports (
+            id BIGSERIAL PRIMARY KEY,
+            sender_tenant_id TEXT NOT NULL,
+            recipient_tenant_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            message TEXT DEFAULT '',
+            attachment_name TEXT DEFAULT '',
+            attachment_data BYTEA,
+            created_at TEXT NOT NULL,
+            read_at TEXT DEFAULT ''
+        )
+    """)
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_admin_reports_recipient ON admin_reports (recipient_tenant_id, id DESC)")
+
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     # Seed Admin
