@@ -286,7 +286,7 @@ elif page == "Bulk Dispatch":
                     parse_errors.append(f"Line {line_no}: {email_addr} do baar enter hua hai.")
                     continue
                 rest = line[match.end():].strip()
-                rest = re.sub(r"^[\\s:|,;—–]+", "", rest).strip()
+                rest = re.sub(r"^[\s:|,;—–]+", "", rest).strip()
                 parts = [part.strip() for part in rest.split("|")]
                 status_value = (parts[0] if parts else "").lower()
                 if status_value in ("good", "approved"):
@@ -593,4 +593,4 @@ elif page == "Seller Chat":
             )
             st.success(msg) if ok else st.warning(msg)
             if ok:
-                st.rerun()\n
+                st.rerun()
