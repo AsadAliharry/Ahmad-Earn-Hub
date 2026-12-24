@@ -320,6 +320,13 @@ elif page == "Bulk Dispatch":
                     else:
                         st.warning(message)
 
+        if st.checkbox("I confirm: clear this Order Number's current dashboard only", key=f"confirm_cycle_clear_{selected_order}"):
+            if st.button("Clear current dashboard and start a new cycle", key=f"clear_cycle_{selected_order}", use_container_width=True):
+                ok, msg = db.reset_order_dispatch_dashboard(selected_order)
+                st.success(msg) if ok else st.error(msg)
+                if ok:
+                    st.rerun()
+
         st.markdown("### Live Order Dashboard")
         live_rows = db.get_order_accounts(selected_order)
         if live_rows:
