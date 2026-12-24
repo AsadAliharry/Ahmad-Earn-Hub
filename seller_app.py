@@ -1,11 +1,14 @@
 import streamlit as st
 import pandas as pd
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from io import BytesIO
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+PKT = ZoneInfo("Asia/Karachi")
+
 import db
 import ocr_extractor
 
@@ -167,23 +170,23 @@ if not st.session_state.seller_user:
         with tab_signup:
             name = st.text_input("Full name", placeholder="Your full name")
             r_email = st.text_input("Email address", key="s_reg_email", placeholder="you@example.com")
-            r_wa = st.text_input("WhatsApp number", placeholder="923001234567")
+            r_wa = st.text_input("WhatsApp number (required, country code ke sath)", placeholder="923001234567")
             r_pw = st.text_input("Create password", type="password", key="s_reg_pw")
             if st.button("Create seller account", type="primary", use_container_width=True):
-                if name and r_email and r_pw:
+                if name and r_email and r_wa and r_pw:
                     ok, msg = db.register_seller(name, r_email, r_pw, r_wa)
                     if ok: st.success(msg)
                     else: st.error(msg)
                 else:
-                    st.warning("Saari fields fill karein.")
+                    st.warning("Name, email, WhatsApp number aur password — sab fields required hain.")
         st.markdown("</div>", unsafe_allow_html=True)
     st.stop()
 
 # ---------- SELLER WORKSPACE ----------
 user = st.session_state.seller_user
 tid = user["tenant_id"]
-today_str = datetime.now().strftime("%Y-%m-%d")
-today_day = datetime.now().strftime("%A")
+today_str = datetime.now(PKT).strftime("%Y-%m-%d")
+today_day = datetime.now(PKT).strftime("%A")
 all_accounts = db.get_accounts(tenant_id=tid, include_archived=True)
 active_accounts = db.get_accounts(tenant_id=tid, include_archived=False)
 reports = db.get_reports(tenant_id=tid)
@@ -198,7 +201,7 @@ if "seller_nav_jump" in st.session_state:
 with st.sidebar:
     brand()
     st.markdown('<div class="eyebrow">MENU</div>', unsafe_allow_html=True)
-    page = st.radio("Seller navigation", ["Overview", "Upload Accounts", "Reports & History", "Payout Requests", "Payout Profile"], key="seller_nav", label_visibility="collapsed")
+    page = st.radio("Seller navigation", ["Overview", "Upload Accounts", "Reports & History", "Payout Requests", "Chat with Admin", "Payout Profile"], key="seller_nav", label_visibility="collapsed")
     st.markdown("---")
     st.markdown(f"**👤 {user['name']}**")
     st.caption(f"Seller ID · {tid}")
@@ -281,7 +284,10 @@ elif page == "Upload Accounts":
             st.warning("Koi valid email nahi mili.")
         else:
             added, skipped = db.add_accounts(tid, parsed, today_str)
-            st.success(f"Done! {added} accounts submit ho gaye ({skipped} duplicates skip hue).")
+            if added:
+                st.success(f"Submission processed successfully. {added} account records saved.")
+            else:
+                st.warning("No new account records were saved. If this date's report is already finalized, contact Admin before submitting further accounts.")
     st.markdown("</div>", unsafe_allow_html=True)
 
 elif page == "Reports & History":
@@ -301,10 +307,19 @@ elif page == "Reports & History":
                     mime="application/pdf",
                     key=f'receipt_pdf_{r["id"]}'
                 )
-                if r["bad_emails_json"]:
+                report_lists = db.get_report_account_lists(tid, r["report_date"])
+                good_emails = report_lists["good_emails"]
+                if good_emails:
+                    good_text = "\n".join(good_emails)
+                    st.markdown(f"**Good / Approved Accounts ({len(good_emails)}):**")
+                    st.code(good_text, language=None)
+                    st.download_button("📄 Download Good List (TXT)", data=good_text, file_name=f'good_{r["report_date"]}.txt', mime="text/plain", key=f'dl_good_{r["id"]}')
+                bad_lines = report_lists["bad_lines"]
+                if bad_lines:
+                    bad_text = "\n".join(bad_lines)
                     st.markdown("**Returned / Bad Emails (with Reason):**")
-                    st.code(r["bad_emails_json"], language=None)
-                    st.download_button("📄 Download Returned List (TXT)", data=r["bad_emails_json"], file_name=f'returned_{r["report_date"]}.txt', mime="text/plain", key=f'dl_bad_{r["id"]}')
+                    st.code(bad_text, language=None)
+                    st.download_button("📄 Download Returned List (TXT)", data=bad_text, file_name=f'returned_{r["report_date"]}.txt', mime="text/plain", key=f'dl_bad_{r["id"]}')
                 if st.button("Clear Today's View (Save to Admin History)", key=f'arch_{r["id"]}'):
                     db.archive_seller_day(tid, r["report_date"])
                     st.success("Report clear ho gayi aur Admin History mein safe ho gayi!")
@@ -355,6 +370,28 @@ elif page == "Payout Requests":
                 st.success(f'Request #{req["id"]}: Paid on {req.get("paid_at") or "—"}.')
     else:
         st.caption("Abhi tak koi payout request submit nahi ki.")
+elif page == "Chat with Admin":
+    st.markdown('<div class="hero"><h2>Chat with Admin</h2><p>Ask questions about submitted accounts, returned accounts, payments or any other matter.</p></div>', unsafe_allow_html=True)
+    st.caption("Your conversation is private and visible only to you and the admin team.")
+    messages = db.get_seller_chat_messages(tid)
+    if not messages:
+        st.info("Abhi conversation start nahi hui. Neeche apna pehla message bhejein.")
+    for message in messages:
+        is_seller = message["sender_role"] == "seller"
+        with st.container(border=True):
+            left, right = st.columns([4, 1])
+            left.markdown(f'**{message["sender_name"]}** · {"You" if is_seller else "Admin"}')
+            right.caption(message["created_at"])
+            st.write(message["message"])
+    with st.form("seller_admin_chat_form", clear_on_submit=True):
+        seller_message = st.text_area("Write a message", height=110, placeholder="Accounts, report, payment ya kisi bhi issue ke baare mein likhein...")
+        send_seller_message = st.form_submit_button("Send message to Admin", type="primary")
+    if send_seller_message:
+        ok, msg = db.send_seller_chat_message(tid, tid, "seller", seller_message)
+        st.success(msg) if ok else st.warning(msg)
+        if ok:
+            st.rerun()
+
 elif page == "Payout Profile":
     st.markdown('<div class="hero"><h2>Payout profile</h2><p>Keep your payment method and contact details up to date.</p></div>', unsafe_allow_html=True)
     st.markdown('<div class="panel">', unsafe_allow_html=True)
@@ -363,9 +400,12 @@ elif page == "Payout Profile":
     acc_no = st.text_input("Account Number / IBAN / Wallet", value=user.get("payout_account",""))
     wa = st.text_input("WhatsApp Number", value=user.get("whatsapp",""))
     if st.button("Save payout profile", type="primary"):
-        db.update_payout_profile(tid, method, acc_no, wa)
-        user["payout_method"] = method
-        user["payout_account"] = acc_no
-        user["whatsapp"] = wa
-        st.success("Payout profile save ho gaya!")
+        ok, msg = db.update_payout_profile(tid, method, acc_no, wa)
+        if ok:
+            user["payout_method"] = method
+            user["payout_account"] = acc_no
+            user["whatsapp"] = db.normalize_whatsapp(wa)
+            st.success(msg)
+        else:
+            st.error(msg)
     st.markdown("</div>", unsafe_allow_html=True)
