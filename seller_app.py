@@ -347,7 +347,8 @@ elif page == "Payout Requests":
         st.dataframe(df_payout, use_container_width=True, hide_index=True)
         for req in payout_requests:
             if req["status"] == "pending":
-                st.warning(f'Request #{req["id"]}: Pending admin verification. 24-hour TAT starts from {req["created_at"]}.')
+                deadline = datetime.strptime(req["created_at"], "%Y-%m-%d %H:%M:%S") + timedelta(hours=24)
+                st.warning(f'Request #{req["id"]}: Pending admin verification. 24-hour TAT deadline: {deadline.strftime("%Y-%m-%d %H:%M")}.')
             elif req["status"] == "verified":
                 st.info(f'Request #{req["id"]}: Verified. Payment is awaiting completion.')
             else:
