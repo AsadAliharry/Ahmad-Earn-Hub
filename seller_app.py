@@ -167,15 +167,15 @@ if not st.session_state.seller_user:
         with tab_signup:
             name = st.text_input("Full name", placeholder="Your full name")
             r_email = st.text_input("Email address", key="s_reg_email", placeholder="you@example.com")
-            r_wa = st.text_input("WhatsApp number", placeholder="923001234567")
+            r_wa = st.text_input("WhatsApp number (required, country code ke sath)", placeholder="923001234567")
             r_pw = st.text_input("Create password", type="password", key="s_reg_pw")
             if st.button("Create seller account", type="primary", use_container_width=True):
-                if name and r_email and r_pw:
+                if name and r_email and r_wa and r_pw:
                     ok, msg = db.register_seller(name, r_email, r_pw, r_wa)
                     if ok: st.success(msg)
                     else: st.error(msg)
                 else:
-                    st.warning("Saari fields fill karein.")
+                    st.warning("Name, email, WhatsApp number aur password — sab fields required hain.")
         st.markdown("</div>", unsafe_allow_html=True)
     st.stop()
 
