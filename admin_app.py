@@ -266,10 +266,10 @@ elif page == "Bulk Dispatch":
                 st.markdown("### Seller WhatsApp report links")
                 for item in results:
                     phone = db.normalize_whatsapp(item.get("whatsapp") or "")
-                    if phone and not item.get("already_dispatched"):
+                    if phone:
                         msg = f'Ahmad Earn Hub report for {target_date}: Total {item["total"]}, Good {item["good"]}, Bad {item["bad"]}, Payment PKR {item["payout"]:,.2f}. Please open your Seller Reports for full details.'
                         st.markdown(f'- **{item["seller"]}** · [Open WhatsApp report](https://wa.me/{phone}?text={quote(msg)})')
-                    elif not phone and not item.get("already_dispatched"):
+                    else:
                         st.caption(f'{item["seller"]}: WhatsApp number missing.')
             else:
                 st.warning(message)
