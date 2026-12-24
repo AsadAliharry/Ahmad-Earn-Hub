@@ -198,7 +198,7 @@ if "seller_nav_jump" in st.session_state:
 with st.sidebar:
     brand()
     st.markdown('<div class="eyebrow">MENU</div>', unsafe_allow_html=True)
-    page = st.radio("Seller navigation", ["Overview", "Upload Accounts", "Reports & History", "Payout Requests", "Payout Profile"], key="seller_nav", label_visibility="collapsed")
+    page = st.radio("Seller navigation", ["Overview", "Upload Accounts", "Reports & History", "Payout Requests", "Chat with Admin", "Payout Profile"], key="seller_nav", label_visibility="collapsed")
     st.markdown("---")
     st.markdown(f"**👤 {user['name']}**")
     st.caption(f"Seller ID · {tid}")
@@ -355,6 +355,26 @@ elif page == "Payout Requests":
                 st.success(f'Request #{req["id"]}: Paid on {req.get("paid_at") or "—"}.')
     else:
         st.caption("Abhi tak koi payout request submit nahi ki.")
+elif page == "Chat with Admin":
+    st.markdown('<div class="hero"><h2>Chat with Admin</h2><p>Ask questions about submitted accounts, returned accounts, payments or any other matter.</p></div>', unsafe_allow_html=True)
+    st.caption("Your conversation is private and visible only to you and the admin team.")
+    messages = db.get_seller_chat_messages(tid)
+    if not messages:
+        st.info("Abhi conversation start nahi hui. Neeche apna pehla message bhejein.")
+    for message in messages:
+        is_seller = message["sender_role"] == "seller"
+        with st.container(border=True):
+            left, right = st.columns([4, 1])
+            left.markdown(f'**{message["sender_name"]}** · {"You" if is_seller else "Admin"}')
+            right.caption(message["created_at"])
+            st.write(message["message"])
+    seller_message = st.text_area("Write a message", key="seller_admin_chat_message", height=110, placeholder="Accounts, report, payment ya kisi bhi issue ke baare mein likhein...")
+    if st.button("Send message to Admin", type="primary"):
+        ok, msg = db.send_seller_chat_message(tid, tid, "seller", seller_message)
+        st.success(msg) if ok else st.warning(msg)
+        if ok:
+            st.rerun()
+
 elif page == "Payout Profile":
     st.markdown('<div class="hero"><h2>Payout profile</h2><p>Keep your payment method and contact details up to date.</p></div>', unsafe_allow_html=True)
     st.markdown('<div class="panel">', unsafe_allow_html=True)
