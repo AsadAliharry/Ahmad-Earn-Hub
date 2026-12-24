@@ -1151,7 +1151,7 @@ def dispatch_order_reports(order_number: str) -> Tuple[bool, str, List[Dict]]:
             bad = [x for x in normal_rows if x["status"] == "returned"]
             total_count = len(account_rows)
             payout = round(len(good) * item["rate"], 2)
-            bad_lines = [f'{x["email"]} | {x["defect_reason"]}' for x in bad]
+            bad_lines = [f'{x["email"]} — {x["defect_reason"]}' for x in bad]
             report_status = "has_defects" if bad else "all_good"
             message = (f"Order #{order_number} · {target_date}: Total {total_count} | Good {len(good)} | Bad {len(bad)} | Payment PKR {payout:,.2f}.")
             cur.execute("""
@@ -1162,7 +1162,7 @@ def dispatch_order_reports(order_number: str) -> Tuple[bool, str, List[Dict]]:
                   total_count, len(good), len(bad), item["rate"], payout, report_status,
                   message, "\n".join(bad_lines), now, order_number, batch_id))
             report_id = cur.fetchone()["id"]
-            seller_lines = [f'{x["email"]} | Good' for x in good] + [f'{x["email"]} | Bad | {x["defect_reason"]}' for x in bad]
+            seller_lines = [f'{x["email"]} | Good' for x in good] + [f'{x["email"]} | {x["defect_reason"]}' for x in bad]
             cur.execute("""
                 INSERT INTO seller_broadcast_reports
                     (tenant_id, report_date, report_day, status_filter, title, account_lines, account_count, created_at, dispatch_batch_id)
@@ -1764,7 +1764,12 @@ def get_report_account_lists(tenant_id: str, report_date: str) -> Dict:
     for line in (report.get("bad_emails_json") or "").splitlines():
         if not line.strip():
             continue
-        parts = line.split(" — ", 1)
+        if " — " in line:
+            parts = line.split(" — ", 1)
+        elif " | " in line:
+            parts = line.split(" | ", 1)
+        else:
+            parts = [line, ""]
         email = parts[0].strip().lower()
         reason = parts[1].strip() if len(parts) > 1 else "Returned / Bad"
         bad_reasons[email] = reason
