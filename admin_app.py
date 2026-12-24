@@ -142,7 +142,7 @@ if "admin_nav_jump" in st.session_state:
 with st.sidebar:
     brand()
     st.markdown('<div class="eyebrow">MANAGEMENT</div>', unsafe_allow_html=True)
-    page = st.radio("Admin navigation", ["Overview","Bulk Dispatch","Seller Management","Payout Requests","Database History"], key="admin_nav", label_visibility="collapsed")
+    page = st.radio("Admin navigation", ["Overview","Bulk Dispatch","Seller Management","Payout Requests","Database History","Seller Chat","Admin Reports"], key="admin_nav", label_visibility="collapsed")
     st.markdown("---")
     st.markdown("**🛡️ Master Admin**")
     st.caption("Administrator access")
@@ -230,7 +230,9 @@ elif page == "Bulk Dispatch":
             bad_map = parse_bad_emails_with_reasons(bad_input,default_reason)
             results = db.dispatch_bulk_report(bad_map,default_reason,target_date)
             if results:
-                st.success(f"{len(results)} sellers ko reports dispatch ho gayi hain!")
+                created = sum(1 for item in results if not item.get("already_dispatched"))
+                skipped = len(results) - created
+                st.success(f"{created} new seller reports create hui hain. {skipped} existing reports duplicate hone se safely skip ki gayi.")
                 st.dataframe(pd.DataFrame(results),use_container_width=True,hide_index=True)
             else: st.warning("Is date par koi active seller accounts nahi mile.")
     st.markdown("</div>",unsafe_allow_html=True)
@@ -361,3 +363,108 @@ elif page == "Database History":
         st.dataframe(pd.DataFrame(all_reps)[["report_date","report_day","seller_name","total_count","good_count","bad_count","payout_amount","status"]],use_container_width=True,hide_index=True)
     else: st.caption("Is date ke liye dispatched report available nahi.")
     st.markdown("</div>",unsafe_allow_html=True)
+
+elif page == "Seller Chat":
+    st.markdown('<div class="hero"><h2>Seller support chat</h2><p>Private conversations between an individual seller and the admin team.</p></div>', unsafe_allow_html=True)
+    if not sellers:
+        st.info("Abhi koi seller registered nahi hai.")
+    else:
+        seller_options = {f'{item["name"]} ({item["tenant_id"]})': item for item in sellers}
+        selected_seller_label = st.selectbox("Select seller conversation", list(seller_options.keys()))
+        chat_seller = seller_options[selected_seller_label]
+        st.caption(f'Conversation with {chat_seller["name"]} · {chat_seller["email"]}')
+        messages = db.get_seller_chat_messages(chat_seller["tenant_id"])
+        if not messages:
+            st.info("Is seller ki chat abhi empty hai.")
+        for message in messages:
+            is_admin = message["sender_role"] == "admin"
+            with st.container(border=True):
+                left, right = st.columns([4, 1])
+                left.markdown(f'**{message["sender_name"]}** · {"Admin" if is_admin else "Seller"}')
+                right.caption(message["created_at"])
+                st.write(message["message"])
+        reply = st.text_area("Reply to seller", key=f'admin_chat_reply_{chat_seller["tenant_id"]}', height=100)
+        if st.button("Send reply", type="primary", key=f'admin_chat_send_{chat_seller["tenant_id"]}'):
+            ok, msg = db.send_seller_chat_message(
+                chat_seller["tenant_id"], st.session_state.admin_user["tenant_id"], "admin", reply
+            )
+            st.success(msg) if ok else st.warning(msg)
+            if ok:
+                st.rerun()
+
+elif page == "Admin Reports":
+    st.markdown('<div class="hero"><h2>Private admin reports</h2><p>Send internal reports and files to another admin. This section is never visible to sellers.</p></div>', unsafe_allow_html=True)
+    admins = db.get_admins()
+    st.markdown("### Admin accounts")
+    with st.expander("Create another admin login"):
+        with st.form("create_admin_account_form"):
+            admin_name = st.text_input("Admin name")
+            admin_email = st.text_input("Admin email")
+            admin_password = st.text_input("Temporary password (minimum 8 characters)", type="password")
+            create_admin_submit = st.form_submit_button("Create admin account")
+        if create_admin_submit:
+            ok, msg = db.create_admin_account(admin_name, admin_email, admin_password)
+            st.success(msg) if ok else st.error(msg)
+            if ok:
+                st.rerun()
+
+    admins = db.get_admins()
+    other_admins = [item for item in admins if item["tenant_id"] != st.session_state.admin_user["tenant_id"]]
+    st.markdown("### Send an internal report")
+    if not other_admins:
+        st.info("Pehle doosra admin account create karein. Uske baad aap usko report send kar sakenge.")
+    else:
+        admin_map = {f'{item["name"]} ({item["email"]})': item for item in other_admins}
+        with st.form("send_admin_report_form"):
+            recipient_label = st.selectbox("Send to admin", list(admin_map.keys()))
+            report_title = st.text_input("Report title", placeholder="Daily performance report")
+            report_message = st.text_area("Message / report details", height=130)
+            report_file = st.file_uploader(
+                "Attach report file (optional)",
+                type=["pdf", "csv", "xlsx", "txt", "png", "jpg", "jpeg"]
+            )
+            send_report_submit = st.form_submit_button("Send report")
+        if send_report_submit:
+            file_bytes = report_file.getvalue() if report_file else None
+            file_name = report_file.name if report_file else ""
+            if file_bytes and len(file_bytes) > 10 * 1024 * 1024:
+                st.error("Attachment 10 MB se chhoti honi chahiye.")
+            else:
+                recipient = admin_map[recipient_label]
+                ok, msg = db.send_admin_report(
+                    st.session_state.admin_user["tenant_id"],
+                    recipient["tenant_id"],
+                    report_title,
+                    report_message,
+                    file_name,
+                    file_bytes
+                )
+                st.success(msg) if ok else st.error(msg)
+                if ok:
+                    st.rerun()
+
+    st.markdown("### Inbox & sent reports")
+    shared_reports = db.get_admin_reports(st.session_state.admin_user["tenant_id"])
+    if not shared_reports:
+        st.info("Abhi koi internal report receive ya send nahi hui.")
+    for report in shared_reports:
+        received = report["recipient_tenant_id"] == st.session_state.admin_user["tenant_id"]
+        direction = "Received from" if received else "Sent to"
+        other_name = report["sender_name"] if received else report["recipient_name"]
+        with st.expander(f'#{report["id"]} · {report["title"]} · {direction} {other_name} · {report["created_at"]}'):
+            st.write(report.get("message") or "No message")
+            if received and not report.get("read_at"):
+                if st.button("Mark as read", key=f'admin_report_read_{report["id"]}'):
+                    db.mark_admin_report_read(report["id"], st.session_state.admin_user["tenant_id"])
+                    st.rerun()
+            elif received:
+                st.caption(f'Read · {report["read_at"]}')
+            if report.get("attachment_name") and report.get("attachment_data") is not None:
+                attachment = bytes(report["attachment_data"])
+                st.download_button(
+                    f'Download {report["attachment_name"]}',
+                    data=attachment,
+                    file_name=report["attachment_name"],
+                    key=f'admin_report_download_{report["id"]}'
+                )
+
