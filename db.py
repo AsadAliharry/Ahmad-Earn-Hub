@@ -421,6 +421,17 @@ def add_accounts(tenant_id: str, parsed_lines: List[Tuple[str, str]], submit_dat
     added = 0
     skipped = 0
     try:
+        # Coordinate submissions with verification and final dispatch for this date.
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (s_date,))
+        cur.execute("""
+            SELECT 1 FROM reports
+            WHERE tenant_id = %s AND report_date = %s
+            LIMIT 1
+        """, (tenant_id, s_date))
+        if cur.fetchone():
+            conn.rollback()
+            return 0, len(parsed_lines)
+
         for em, pw in parsed_lines:
             em_clean = em.strip().lower()
             if not em_clean or "@" not in em_clean:
