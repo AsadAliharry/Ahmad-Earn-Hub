@@ -57,6 +57,27 @@ div[data-testid="stVerticalBlockBorderWrapper"]{border-radius:16px!important;bor
 .brand-name{font-size:17px;font-weight:800;color:#18352c;line-height:1.1}
 .brand-sub{font-size:11px;color:#82948b;margin-top:4px}
 .small-muted{font-size:12px;color:#71847b}
+
+/* Sidebar navigation + high-contrast button polish */
+[data-testid="stSidebar"]{background:linear-gradient(180deg,#ffffff 0%,#f4faf6 100%)!important;box-shadow:5px 0 24px rgba(24,65,45,.045)}
+[data-testid="stSidebar"]>div{padding:1.55rem 1rem 1.2rem!important}
+[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] .eyebrow{padding:0 10px;letter-spacing:.16em}
+[data-testid="stSidebar"] [data-testid="stRadio"]{background:#f0f7f2;border:1px solid #e0eee5;border-radius:15px;padding:8px;margin:8px 0 14px}
+[data-testid="stSidebar"] [data-testid="stRadio"]>label{font-size:0!important;height:0;min-height:0;padding:0!important;margin:0!important}
+[data-testid="stSidebar"] [data-testid="stRadio"] [role="radiogroup"]{gap:5px}
+[data-testid="stSidebar"] [data-testid="stRadio"] [role="radio"]{padding:11px 13px!important;border-radius:10px!important;transition:all .18s ease}
+[data-testid="stSidebar"] [data-testid="stRadio"] [role="radio"]:hover{background:#e1f2e7!important}
+[data-testid="stSidebar"] [data-testid="stRadio"] [role="radio"][aria-checked="true"]{background:linear-gradient(110deg,#087f5b,#0ba879)!important;box-shadow:0 5px 12px rgba(8,127,91,.18)}
+[data-testid="stSidebar"] [data-testid="stRadio"] [role="radio"][aria-checked="true"] *{color:#fff!important;font-weight:750!important}
+[data-testid="stSidebar"] [data-testid="stRadio"] [role="radio"]:not([aria-checked="true"]) *{color:#365b4a!important;font-weight:650}
+[data-testid="stSidebar"] [data-testid="stRadio"] [role="radio"]>div:first-child{border-color:#9bbba7!important}
+[data-testid="stSidebar"] [data-testid="stRadio"] [role="radio"][aria-checked="true"]>div:first-child{border-color:#fff!important;background:#fff!important}
+[data-testid="stSidebar"] .stButton>button{width:100%;background:#fff!important;color:#087f5b!important;border:1px solid #cfe4d6!important;box-shadow:0 3px 9px rgba(24,65,45,.05)!important}
+[data-testid="stSidebar"] .stButton>button:hover{background:#e8f6ee!important;color:#065b42!important;border-color:#9bcdb0!important;transform:translateY(-1px)}
+.stButton>button,.stDownloadButton>button,[data-testid="stFormSubmitButton"] button,[data-testid="stPopover"] button{color:#fff!important}
+.stButton>button *, .stDownloadButton>button *,[data-testid="stFormSubmitButton"] button *,[data-testid="stPopover"] button *{color:#fff!important; -webkit-text-fill-color:#fff!important}
+.stButton>button p,.stDownloadButton>button p,[data-testid="stFormSubmitButton"] button p{color:#fff!important}
+
 </style>
 """, unsafe_allow_html=True)
 
