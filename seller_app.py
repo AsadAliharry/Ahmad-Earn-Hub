@@ -34,7 +34,7 @@ if not st.session_state.seller_user:
                 st.session_state.seller_user = user
                 st.rerun()
             else:
-                st.error("Email ya password ghalat hai (ya ye seller account nahi hai).")
+                st.error("Email ya password ghalat hai (ya ye account delete/disabled ho chuka hai).")
 
     with tab2:
         name = st.text_input("Full Name")
@@ -108,7 +108,15 @@ with t_reports:
             with st.expander(f"{r['report_date']} ({r['report_day']}) — {badge} | Payout: PKR {r['payout_amount']}"):
                 st.write(r["message"])
                 if r["bad_emails_json"]:
-                    st.text_area("Returned / Bad Emails", value=r["bad_emails_json"], height=100, key=f"bad_{r['id']}")
+                    st.markdown("**Returned / Bad Emails (with Reason):**")
+                    st.code(r["bad_emails_json"], language=None)
+                    st.download_button(
+                        "📄 Download Returned List (TXT)",
+                        data=r["bad_emails_json"],
+                        file_name=f"returned_{r['report_date']}.txt",
+                        mime="text/plain",
+                        key=f"dl_bad_{r['id']}"
+                    )
                 if st.button("Clear Today's View (Save to Admin History)", key=f"arch_{r['id']}"):
                     db.archive_seller_day(tid, r["report_date"])
                     st.success("Report clear ho gayi aur Admin History mein safe ho gayi!")
@@ -121,6 +129,13 @@ with t_reports:
     if my_accs:
         df = pd.DataFrame(my_accs)[["submit_date", "submit_day", "email", "status", "defect_reason"]]
         st.dataframe(df, use_container_width=True)
+        my_txt = "\n".join(df["email"].tolist())
+        st.code(my_txt, language=None)
+        c1, c2 = st.columns(2)
+        with c1:
+            st.download_button("📄 Download TXT", data=my_txt, file_name="my_accounts.txt", mime="text/plain")
+        with c2:
+            st.download_button("📊 Download CSV", data=df.to_csv(index=False), file_name="my_accounts.csv", mime="text/csv")
     else:
         st.caption("Koi active account pending nahi hai.")
 
