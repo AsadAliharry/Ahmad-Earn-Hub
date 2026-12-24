@@ -1,3 +1,4 @@
+import re
 import streamlit as st
 import pandas as pd
 from datetime import datetime
@@ -6,6 +7,34 @@ import ocr_extractor
 
 st.set_page_config(page_title="Admin Panel | Ahmad Earn Hub", page_icon="🛡️", layout="wide")
 db.init_db()
+
+EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")
+
+
+def parse_bad_emails_with_reasons(raw_text: str, default_reason: str) -> dict:
+    """
+    Har line se email aur uske samne likhi hui alag wajah nikalta hai.
+    Example:
+      ali@gmail.com | Verify Required
+      umer@gmail.com : Wrong Password
+      sara@gmail.com  (is par default_reason lagega)
+    """
+    result = {}
+    for line in raw_text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        m = EMAIL_RE.search(line)
+        if not m:
+            continue
+        em = m.group(0).lower()
+        rest = line[m.end():].strip()
+        # Separator clean karein
+        rest = re.sub(r"^[\s:\|\-,;—–]+", "", rest).strip()
+        reason = rest if rest else default_reason
+        result[em] = reason
+    return result
+
 
 if "admin_user" not in st.session_state:
     st.session_state.admin_user = None
@@ -49,7 +78,7 @@ dates = db.get_available_dates()
 
 t_dispatch, t_sellers, t_history = st.tabs([
     "🚀 Bulk Defect Report & Auto-Dispatch (OCR)",
-    "👥 Sellers & Custom Rates",
+    "👥 Sellers, Copy/Download & Delete",
     "🗂️ All Accounts & History"
 ])
 
@@ -59,7 +88,10 @@ with t_dispatch:
         st.info("Abhi kisi seller ne accounts upload nahi kiye.")
     else:
         target_date = st.selectbox("Select Date to Dispatch Report", dates, index=0)
-        reason = st.selectbox("Defect Reason", ["Verify Required", "Phone Number Required", "Disabled / Banned", "Wrong Password"])
+        default_reason = st.selectbox(
+            "Default Defect Reason (agar kisi email ke samne alag wajah na likhi ho)",
+            ["Verify Required", "Phone Number Required", "Disabled / Banned", "Wrong Password"]
+        )
 
         st.markdown("##### Option A: Client ki Screenshot Upload Karein (OCR)")
         adm_ocr = st.file_uploader("Upload Bad Accounts Image", type=["png", "jpg", "jpeg", "webp"])
@@ -72,12 +104,13 @@ with t_dispatch:
                     bad_text = "\n".join(ems)
                     st.success(f"{len(ems)} bad emails screenshot se nikal aayi hain!")
 
-        st.markdown("##### Option B: Bad Emails Paste Karein")
+        st.markdown("##### Option B: Bad Emails Paste Karein (Har email ke samne alag wajah likh sakte hain)")
+        st.caption("Format example:\n`email1@gmail.com | Verify Required`\n`email2@gmail.com | Wrong Password`")
         bad_input = st.text_area("Bad / Returned Emails List", value=bad_text, height=180)
 
         if st.button("Match & Auto-Dispatch Reports to All Sellers", type="primary"):
-            bad_list = ocr_extractor.extract_emails_only(bad_input)
-            results = db.dispatch_bulk_report(bad_list, reason, target_date)
+            bad_map = parse_bad_emails_with_reasons(bad_input, default_reason)
+            results = db.dispatch_bulk_report(bad_map, default_reason, target_date)
             if results:
                 st.success(f"{len(results)} sellers ko reports dispatch ho gayi hain!")
                 st.dataframe(pd.DataFrame(results), use_container_width=True)
@@ -85,7 +118,7 @@ with t_dispatch:
                 st.warning("Is date par koi active seller accounts nahi mile.")
 
 with t_sellers:
-    st.subheader("Manage Sellers & Custom Rates")
+    st.subheader("Manage Sellers, Custom Rates & Delete Seller")
     if sellers:
         s_map = {f"{s['name']} ({s['tenant_id']})": s for s in sellers}
         selected_label = st.selectbox("Select Specific Seller", list(s_map.keys()))
@@ -96,16 +129,49 @@ with t_sellers:
         c2.metric("Payout Method", sel["payout_method"] or "Not set")
         c3.metric("Account / IBAN", sel["payout_account"] or "Not set")
 
-        new_rate = st.number_input("Update Rate (PKR)", min_value=0.0, value=float(sel["custom_rate"]), step=10.0)
-        if st.button("Save Seller Rate"):
-            db.update_seller_rate(sel["tenant_id"], new_rate)
-            st.success("Rate update ho gaya!")
-            st.rerun()
+        col_r, col_d = st.columns([2, 1])
+        with col_r:
+            new_rate = st.number_input("Update Rate (PKR)", min_value=0.0, value=float(sel["custom_rate"]), step=10.0)
+            if st.button("Save Seller Rate"):
+                db.update_seller_rate(sel["tenant_id"], new_rate)
+                st.success("Rate update ho gaya!")
+                st.rerun()
+
+        with col_d:
+            st.markdown("#### ⚠️ Delete Seller")
+            confirm_del = st.checkbox(f"Confirm delete {sel['name']} & all data", key=f"chk_del_{sel['tenant_id']}")
+            if st.button("🗑️ Delete Seller Permanently", disabled=not confirm_del):
+                db.delete_seller_completely(sel["tenant_id"])
+                st.success(f"{sel['name']} ka account aur sara data delete ho gaya!")
+                st.rerun()
 
         st.markdown("#### Is Seller ke Accounts")
         s_accs = db.get_accounts(tenant_id=sel["tenant_id"], include_archived=True)
         if s_accs:
-            st.dataframe(pd.DataFrame(s_accs)[["submit_date", "submit_day", "email", "status", "defect_reason"]], use_container_width=True)
+            df_s = pd.DataFrame(s_accs)[["submit_date", "submit_day", "email", "status", "defect_reason"]]
+            st.dataframe(df_s, use_container_width=True)
+
+            # Single-Click Copy Block (Line by Line)
+            emails_txt = "\n".join(df_s["email"].tolist())
+            st.markdown("##### 📋 Single-Click Copy (Top-right Copy icon click karein)")
+            st.code(emails_txt, language=None)
+
+            # Download Buttons (TXT + CSV)
+            dl1, dl2 = st.columns(2)
+            with dl1:
+                st.download_button(
+                    "📄 Download Emails (TXT / Notepad)",
+                    data=emails_txt,
+                    file_name=f"{sel['name'].replace(' ', '_')}_emails.txt",
+                    mime="text/plain"
+                )
+            with dl2:
+                st.download_button(
+                    "📊 Download Full Report (CSV)",
+                    data=df_s.to_csv(index=False),
+                    file_name=f"{sel['name'].replace(' ', '_')}_accounts.csv",
+                    mime="text/csv"
+                )
         else:
             st.caption("Is seller ne abhi tak koi accounts upload nahi kiye.")
     else:
@@ -118,7 +184,32 @@ with t_history:
     if all_accs:
         df_all = pd.DataFrame(all_accs)[["submit_date", "submit_day", "seller_name", "email", "status", "defect_reason"]]
         st.dataframe(df_all, use_container_width=True)
-        st.download_button("Download CSV", df_all.to_csv(index=False), file_name=f"ahmad_earn_{f_date}.csv", mime="text/csv")
+
+        all_emails_txt = "\n".join(df_all["email"].tolist())
+        st.markdown("##### 📋 Single-Click Copy All Filtered Emails")
+        st.code(all_emails_txt, language=None)
+
+        b1, b2, b3 = st.columns(3)
+        with b1:
+            st.download_button(
+                "📄 Download TXT",
+                data=all_emails_txt,
+                file_name=f"ahmad_earn_{f_date}.txt",
+                mime="text/plain"
+            )
+        with b2:
+            st.download_button(
+                "📊 Download CSV",
+                data=df_all.to_csv(index=False),
+                file_name=f"ahmad_earn_{f_date}.csv",
+                mime="text/csv"
+            )
+        with b3:
+            confirm_date_del = st.checkbox(f"Confirm delete records for {f_date}", key=f"del_dt_{f_date}")
+            if st.button("🗑️ Delete Filtered Records", disabled=not confirm_date_del):
+                db.delete_records_by_date(f_date)
+                st.success(f"{f_date} ka record delete ho gaya!")
+                st.rerun()
     else:
         st.info("Koi record nahi mila.")
 
