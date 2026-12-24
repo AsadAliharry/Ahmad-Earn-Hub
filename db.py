@@ -157,6 +157,7 @@ def init_db():
     cur.execute("SELECT 1 FROM app_schema_migrations WHERE migration_key = 'legacy_order_numbers_v1'")
     if not cur.fetchone():
         cur.execute("UPDATE accounts SET order_number = 'LEGACY-' || submit_date WHERE order_number = '1'")
+        cur.execute("UPDATE reports SET order_number = 'LEGACY-' || report_date WHERE order_number = '1'")
         cur.execute("INSERT INTO app_schema_migrations (migration_key, applied_at) VALUES ('legacy_order_numbers_v1', %s)",
                     (datetime.now(PKT).strftime("%Y-%m-%d %H:%M:%S"),))
 
