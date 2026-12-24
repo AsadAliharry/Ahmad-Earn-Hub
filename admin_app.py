@@ -189,7 +189,7 @@ if page == "Overview":
     c1,c2 = st.columns([1.25,1])
     with c1:
         st.markdown('<div class="panel"><div class="eyebrow">LATEST SUBMISSIONS</div><h3>Account activity</h3>',unsafe_allow_html=True)
-        if all_accounts:
+        if today_accounts:
             df = pd.DataFrame(today_accounts)[["submit_date","seller_name","email","status"]].head(8)
             st.dataframe(df,use_container_width=True,hide_index=True)
         else: st.info("Abhi koi seller accounts upload nahi kiye.")
