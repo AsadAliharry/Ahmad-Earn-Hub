@@ -6,19 +6,20 @@ import db
 import ocr_extractor
 
 st.set_page_config(page_title="Admin Panel | Ahmad Earn Hub", page_icon="🛡️", layout="wide")
-db.init_db()
+
+
+@st.cache_resource
+def setup_db():
+    db.init_db()
+    return True
+
+
+setup_db()
 
 EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")
 
 
 def parse_bad_emails_with_reasons(raw_text: str, default_reason: str) -> dict:
-    """
-    Har line se email aur uske samne likhi hui alag wajah nikalta hai.
-    Example:
-      ali@gmail.com | Verify Required
-      umer@gmail.com : Wrong Password
-      sara@gmail.com  (is par default_reason lagega)
-    """
     result = {}
     for line in raw_text.splitlines():
         line = line.strip()
@@ -29,7 +30,6 @@ def parse_bad_emails_with_reasons(raw_text: str, default_reason: str) -> dict:
             continue
         em = m.group(0).lower()
         rest = line[m.end():].strip()
-        # Separator clean karein
         rest = re.sub(r"^[\s:\|\-,;—–]+", "", rest).strip()
         reason = rest if rest else default_reason
         result[em] = reason
@@ -39,7 +39,6 @@ def parse_bad_emails_with_reasons(raw_text: str, default_reason: str) -> dict:
 if "admin_user" not in st.session_state:
     st.session_state.admin_user = None
 
-# Refresh par URL token se auto-login restore karein
 if not st.session_state.admin_user:
     saved_token = st.query_params.get("session")
     if saved_token:
@@ -151,12 +150,10 @@ with t_sellers:
             df_s = pd.DataFrame(s_accs)[["submit_date", "submit_day", "email", "status", "defect_reason"]]
             st.dataframe(df_s, use_container_width=True)
 
-            # Single-Click Copy Block (Line by Line)
             emails_txt = "\n".join(df_s["email"].tolist())
             st.markdown("##### 📋 Single-Click Copy (Top-right Copy icon click karein)")
             st.code(emails_txt, language=None)
 
-            # Download Buttons (TXT + CSV)
             dl1, dl2 = st.columns(2)
             with dl1:
                 st.download_button(
