@@ -1,6 +1,11 @@
 import streamlit as st
 import pandas as pd
-from datetime import datetime
+from datetime import datetime, timedelta
+from io import BytesIO
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
 import db
 import ocr_extractor
 
@@ -91,6 +96,43 @@ def setup_db():
 
 setup_db()
 
+
+def build_receipt_pdf(report, seller):
+    buffer = BytesIO()
+    doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=42, leftMargin=42, topMargin=42, bottomMargin=42)
+    styles = getSampleStyleSheet()
+    story = [
+        Paragraph("AHMAD EARN HUB — PAYMENT RECEIPT", styles["Title"]),
+        Spacer(1, 12),
+        Paragraph(f'Seller: {seller.get("name", "Seller")}', styles["Normal"]),
+        Paragraph(f'Receipt / Report ID: #{report["id"]}', styles["Normal"]),
+        Paragraph(f'Date: {report["report_date"]} ({report["report_day"]})', styles["Normal"]),
+        Spacer(1, 16),
+    ]
+    data = [
+        ["Description", "Details"],
+        ["Total submitted accounts", str(report["total_count"])],
+        ["Good / approved accounts", str(report["good_count"])],
+        ["Returned accounts", str(report["bad_count"])],
+        ["Rate per good account", f'PKR {float(report["rate_applied"]):,.2f}'],
+        ["Earned amount", f'PKR {float(report["payout_amount"]):,.2f}'],
+        ["Payment status", str(report.get("payout_status", "unpaid")).replace("_", " ").title()],
+    ]
+    table = Table(data, colWidths=[270, 190])
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0,0), (-1,0), colors.HexColor("#087f5b")),
+        ("TEXTCOLOR", (0,0), (-1,0), colors.white),
+        ("FONTNAME", (0,0), (-1,0), "Helvetica-Bold"),
+        ("GRID", (0,0), (-1,-1), 0.5, colors.HexColor("#d8e5dc")),
+        ("BACKGROUND", (0,1), (-1,-1), colors.HexColor("#f5faf6")),
+        ("PADDING", (0,0), (-1,-1), 9),
+        ("ALIGN", (1,1), (1,-1), "RIGHT"),
+    ]))
+    story.extend([table, Spacer(1, 18), Paragraph("This receipt records the amount earned for approved accounts. Payment is complete only when the status is marked Paid by admin.", styles["BodyText"])])
+    doc.build(story)
+    return buffer.getvalue()
+
+
 if "seller_user" not in st.session_state:
     st.session_state.seller_user = None
 if not st.session_state.seller_user:
@@ -156,7 +198,7 @@ if "seller_nav_jump" in st.session_state:
 with st.sidebar:
     brand()
     st.markdown('<div class="eyebrow">MENU</div>', unsafe_allow_html=True)
-    page = st.radio("Seller navigation", ["Overview", "Upload Accounts", "Reports & History", "Payout Profile"], key="seller_nav", label_visibility="collapsed")
+    page = st.radio("Seller navigation", ["Overview", "Upload Accounts", "Reports & History", "Payout Requests", "Payout Profile"], key="seller_nav", label_visibility="collapsed")
     st.markdown("---")
     st.markdown(f"**👤 {user['name']}**")
     st.caption(f"Seller ID · {tid}")
@@ -250,6 +292,15 @@ elif page == "Reports & History":
             badge = "✅ All Good" if r["status"] == "all_good" else "⚠️ Defects Returned"
             with st.expander(f'{r["report_date"]} ({r["report_day"]}) — {badge} | Payout: PKR {r["payout_amount"]}'):
                 st.write(r["message"])
+                payout_state = (r.get("payout_status") or "unpaid").replace("_", " ").title()
+                st.caption(f'Payment status: {payout_state} · Earned: PKR {float(r["payout_amount"]):,.2f}')
+                st.download_button(
+                    "🧾 Download payment receipt (PDF)",
+                    data=build_receipt_pdf(r, user),
+                    file_name=f'payment_receipt_{r["report_date"]}_{r["id"]}.pdf',
+                    mime="application/pdf",
+                    key=f'receipt_pdf_{r["id"]}'
+                )
                 if r["bad_emails_json"]:
                     st.markdown("**Returned / Bad Emails (with Reason):**")
                     st.code(r["bad_emails_json"], language=None)
@@ -272,6 +323,37 @@ elif page == "Reports & History":
     else:
         st.caption("Koi active account pending nahi hai.")
 
+elif page == "Payout Requests":
+    st.markdown('<div class="hero"><h2>Payout requests</h2><p>Request payment for your approved account earnings and track verification.</p></div>', unsafe_allow_html=True)
+    summary = db.get_payout_summary(tid)
+    p1,p2,p3 = st.columns(3)
+    p1.metric("Available to request", f'PKR {summary["available_amount"]:,.2f}')
+    p2.metric("Under request / review", f'PKR {summary["requested_amount"]:,.2f}')
+    p3.metric("Total paid", f'PKR {summary["paid_amount"]:,.2f}')
+    if not user.get("payout_account"):
+        st.warning("Payout request se pehle Payout Profile mein apna payment method aur account / wallet save karein.")
+    elif summary["available_amount"] > 0:
+        st.info("Request submit hone ke baad admin verification aur payment ke liye TAT 24 hours hai.")
+        if st.button("Request payout", type="primary"):
+            ok, msg = db.create_payout_request(tid)
+            st.success(msg) if ok else st.warning(msg)
+            st.rerun()
+    else:
+        st.caption("Filhal koi new unpaid balance available nahi. Nayi approved report ke baad request kar sakte hain.")
+    st.markdown("### Your payout request history")
+    payout_requests = db.get_payout_requests(tenant_id=tid)
+    if payout_requests:
+        df_payout = pd.DataFrame(payout_requests)[["id","amount","status","created_at","verified_at","paid_at","admin_note"]]
+        st.dataframe(df_payout, use_container_width=True, hide_index=True)
+        for req in payout_requests:
+            if req["status"] == "pending":
+                st.warning(f'Request #{req["id"]}: Pending admin verification. 24-hour TAT starts from {req["created_at"]}.')
+            elif req["status"] == "verified":
+                st.info(f'Request #{req["id"]}: Verified. Payment is awaiting completion.')
+            else:
+                st.success(f'Request #{req["id"]}: Paid on {req.get("paid_at") or "—"}.')
+    else:
+        st.caption("Abhi tak koi payout request submit nahi ki.")
 elif page == "Payout Profile":
     st.markdown('<div class="hero"><h2>Payout profile</h2><p>Keep your payment method and contact details up to date.</p></div>', unsafe_allow_html=True)
     st.markdown('<div class="panel">', unsafe_allow_html=True)
