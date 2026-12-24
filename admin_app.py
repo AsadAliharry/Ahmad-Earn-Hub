@@ -476,6 +476,7 @@ elif page == "Admin Reports":
             bad_text = "\n".join(f'{x["email"]} | {x["seller_name"]} | {x["status"]} | {x["defect_reason"] or "Duplicate / excluded"}' for x in bad_rows)
             st.caption(f'{len(bad_rows)} bad/duplicate accounts selected. Good accounts are not included.')
             st.code(bad_text, language=None)
+            st.download_button("Download Giving Report (TXT)", data=bad_text, file_name=f"giving_report_{giving_date}.txt", mime="text/plain")
             giving_admins = db.get_admins()
             giving_recipients = [x for x in giving_admins if x["tenant_id"] != st.session_state.admin_user["tenant_id"]]
             if giving_recipients:
@@ -492,8 +493,12 @@ elif page == "Admin Reports":
                     st.success(msg) if ok else st.error(msg)
                     wa_digits = "".join(ch for ch in friend_whatsapp if ch.isdigit())
                     if ok and wa_digits:
-                        wa_message = f"Giving Report for {giving_date}: {len(bad_rows)} bad/duplicate accounts. Internal report is also available in Ahmad Earn Hub Admin Reports."
-                        st.markdown(f'[Send WhatsApp notification](https://wa.me/{wa_digits}?text={quote(wa_message)})')
+                        wa_message = (
+                            f"Ahmad Earn Hub — Giving Report for {giving_date}\n"
+                            f"Bad/duplicate accounts: {len(bad_rows)}\n\n"
+                            + (bad_text if len(bad_text) <= 5000 else "The complete list is attached in the Admin Reports inbox. Please download it there.")
+                        )
+                        st.markdown(f'[Share Giving Report on WhatsApp](https://wa.me/{wa_digits}?text={quote(wa_message)})')
             else:
                 st.info("Giving Report bhejne ke liye pehle doosra admin account create karein.")
         else:
