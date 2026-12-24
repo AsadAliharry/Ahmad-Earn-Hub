@@ -28,9 +28,11 @@ p,label,[data-testid="stCaptionContainer"]{color:#b5c4d9}
 [data-testid="stMetric"]{background:linear-gradient(145deg,#16263d,#111c2e);border:1px solid #26364d;border-radius:16px;padding:18px 20px;box-shadow:0 7px 20px rgba(0,0,0,.12)}
 [data-testid="stMetricLabel"]{color:#9aabc2!important;font-weight:600}
 [data-testid="stMetricValue"]{color:#f3f7ff!important;font-weight:800}
-.stButton>button,.stDownloadButton>button,[data-testid="stFormSubmitButton"] button{border:1px solid #3988ff!important;border-radius:11px!important;background:linear-gradient(135deg,#3988ff,#245fc1)!important;color:#fff!important;font-weight:700!important;min-height:2.7rem;box-shadow:0 5px 15px rgba(40,112,220,.18);transition:.18s}
-.stButton>button:hover,.stDownloadButton>button:hover,[data-testid="stFormSubmitButton"] button:hover{background:#286dcc!important;border-color:#67a5ff!important;transform:translateY(-1px)}
-.stButton>button:disabled{background:#344760!important;color:#9aabc2!important}
+.stButton>button,.stDownloadButton>button,[data-testid="stFormSubmitButton"] button,[data-testid="stPopover"] button{position:relative;border:1px solid #3988ff!important;border-radius:12px!important;background:linear-gradient(135deg,#438fff 0%,#245fc1 100%)!important;color:#fff!important;font-weight:700!important;letter-spacing:.01em;min-height:2.85rem;padding:.58rem 1.15rem!important;box-shadow:0 5px 14px rgba(40,112,220,.2),inset 0 1px 0 rgba(255,255,255,.2)!important;transition:background .18s ease,border-color .18s ease,box-shadow .18s ease,transform .18s ease!important}
+.stButton>button:hover,.stDownloadButton>button:hover,[data-testid="stFormSubmitButton"] button:hover,[data-testid="stPopover"] button:hover{background:linear-gradient(135deg,#347eea 0%,#1d4f9e 100%)!important;border-color:#70adff!important;box-shadow:0 8px 20px rgba(40,112,220,.28),inset 0 1px 0 rgba(255,255,255,.16)!important;transform:translateY(-2px)}
+.stButton>button:active,.stDownloadButton>button:active,[data-testid="stFormSubmitButton"] button:active{transform:translateY(0)!important;box-shadow:0 2px 7px rgba(40,112,220,.2)!important}
+.stButton>button:focus-visible,.stDownloadButton>button:focus-visible,[data-testid="stFormSubmitButton"] button:focus-visible{outline:3px solid rgba(90,160,255,.3)!important;outline-offset:2px}
+.stButton>button:disabled,.stDownloadButton>button:disabled,[data-testid="stFormSubmitButton"] button:disabled{background:#344760!important;border-color:#405570!important;color:#9aabc2!important;box-shadow:none!important;transform:none!important;cursor:not-allowed!important}
 input,textarea,[data-baseweb="select"]>div{border:1px solid #344760!important;border-radius:10px!important;background:#142238!important;color:#edf4ff!important}
 input:focus,textarea:focus,[data-baseweb="select"]>div:focus-within{border-color:#3988ff!important;box-shadow:0 0 0 2px rgba(57,136,255,.16)!important}
 input::placeholder,textarea::placeholder{color:#8295ae!important}
