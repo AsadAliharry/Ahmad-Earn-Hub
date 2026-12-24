@@ -3,6 +3,9 @@ from urllib.parse import quote
 import streamlit as st
 import pandas as pd
 from datetime import datetime
+from zoneinfo import ZoneInfo
+PKT = ZoneInfo("Asia/Karachi")
+
 import db
 import ocr_extractor
 
@@ -158,7 +161,7 @@ sellers = db.get_all_sellers()
 dates = db.get_available_dates()
 all_accounts = db.get_accounts(include_archived=True, admin_view=True)
 all_reports = db.get_reports()
-today_str = datetime.now().strftime("%Y-%m-%d")
+today_str = datetime.now(PKT).strftime("%Y-%m-%d")
 today_accounts = db.get_accounts(submit_date=today_str, include_archived=True, admin_view=True)
 unreviewed_duplicates = db.get_duplicate_events(unreviewed_only=True)
 if unreviewed_duplicates:
