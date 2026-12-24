@@ -146,7 +146,7 @@ if "admin_nav_jump" in st.session_state:
 with st.sidebar:
     brand()
     st.markdown('<div class="eyebrow">MANAGEMENT</div>', unsafe_allow_html=True)
-    page = st.radio("Admin navigation", ["Overview","Bulk Dispatch","Seller Management","Payout Requests","Database History","Seller Chat","Admin Reports"], key="admin_nav", label_visibility="collapsed")
+    page = st.radio("Admin navigation", ["Overview","Bulk Dispatch","Seller Management","Duplicate Mails","Payout Requests","Database History","Seller Chat","Admin Reports"], key="admin_nav", label_visibility="collapsed")
     st.markdown("---")
     st.markdown(f"**🛡️ {st.session_state.admin_user['name']}**")
     st.caption("Administrator access")
@@ -339,36 +339,6 @@ elif page == "Seller Management":
                 db.delete_seller_completely(sel["tenant_id"])
                 st.success(f'{sel["name"]} ka account aur sara data delete ho gaya!')
                 st.rerun()
-        seller_duplicates = db.get_duplicate_events(tenant_id=sel["tenant_id"])
-        with st.expander(f"📥 Duplicate Received Mails ({len(seller_duplicates)})", expanded=False):
-            st.caption("All duplicate emails received for this seller are grouped together in one list. This information is admin-only.")
-            if seller_duplicates:
-                duplicate_rows = []
-                for dup in seller_duplicates:
-                    duplicate_rows.append({
-                        "Duplicate Email": dup["email"],
-                        "Received Date": dup["submit_date"],
-                        "Original Date": dup["previous_submit_date"],
-                        "Original Seller": dup["previous_seller_name"],
-                        "Original Status": dup["latest_previous_status"],
-                        "Original Report": f'#{dup["latest_previous_report_id"]}' if dup.get("latest_previous_report_id") else "Not dispatched",
-                        "Original Good": dup["latest_previous_good_count"],
-                        "Original Bad": dup["latest_previous_bad_count"],
-                        "Original Payout (PKR)": float(dup["latest_previous_payout"] or 0),
-                        "Payout Status": dup["latest_previous_payout_status"],
-                        "Alert Reviewed": "Yes" if dup.get("reviewed_at") else "No",
-                    })
-                st.dataframe(pd.DataFrame(duplicate_rows), use_container_width=True, hide_index=True)
-                pending_seller_duplicates = [d for d in seller_duplicates if not d.get("reviewed_at")]
-                if pending_seller_duplicates:
-                    review_ids = [int(d["id"]) for d in pending_seller_duplicates]
-                    if st.button("Mark all seller duplicate alerts as reviewed", key=f"review_all_dups_{sel['tenant_id']}"):
-                        for duplicate_id in review_ids:
-                            db.mark_duplicate_event_reviewed(duplicate_id)
-                        st.rerun()
-            else:
-                st.info("Is seller ke liye abhi koi duplicate received mails nahi hain.")
-
         st.markdown("### Daily seller performance")
         seller_dates = sorted({x["submit_date"] for x in db.get_accounts(tenant_id=sel["tenant_id"],include_archived=True,admin_view=True)}, reverse=True)
         if seller_dates:
@@ -414,6 +384,51 @@ elif page == "Seller Management":
         else: st.caption("Is seller ne abhi tak koi accounts upload nahi kiye.")
     else: st.info("Abhi koi seller registered nahi hai.")
     st.markdown("</div>",unsafe_allow_html=True)
+
+elif page == "Duplicate Mails":
+    st.markdown('<div class="hero"><h2>Duplicate received mails</h2><p>Central admin-only record of duplicate email submissions across all sellers.</p></div>', unsafe_allow_html=True)
+    duplicate_events = db.get_duplicate_events()
+    if duplicate_events:
+        duplicate_sellers = sorted({x.get("seller_name") or "Unknown seller" for x in duplicate_events})
+        seller_filter_options = ["All sellers"] + duplicate_sellers
+        selected_duplicate_seller = st.selectbox("Filter by seller", seller_filter_options, key="duplicate_module_seller_filter")
+        filtered_duplicates = duplicate_events if selected_duplicate_seller == "All sellers" else [x for x in duplicate_events if (x.get("seller_name") or "Unknown seller") == selected_duplicate_seller]
+        pending_duplicates = [x for x in filtered_duplicates if not x.get("reviewed_at")]
+        total_col, pending_col, reviewed_col = st.columns(3)
+        total_col.metric("Total duplicate records", len(filtered_duplicates))
+        pending_col.metric("Awaiting review", len(pending_duplicates))
+        reviewed_col.metric("Reviewed", len(filtered_duplicates) - len(pending_duplicates))
+        duplicate_rows = []
+        for dup in filtered_duplicates:
+            duplicate_rows.append({
+                "ID": dup["id"],
+                "Duplicate Email": dup["email"],
+                "Received Date": dup["submit_date"],
+                "Received By": dup["seller_name"],
+                "Original Date": dup["previous_submit_date"],
+                "Original Seller": dup["previous_seller_name"],
+                "Original Status": dup["latest_previous_status"],
+                "Original Report": f'#{dup["latest_previous_report_id"]}' if dup.get("latest_previous_report_id") else "Not dispatched",
+                "Original Good": dup["latest_previous_good_count"],
+                "Original Bad": dup["latest_previous_bad_count"],
+                "Original Payout (PKR)": float(dup["latest_previous_payout"] or 0),
+                "Payout Status": dup["latest_previous_payout_status"],
+                "Alert Reviewed": "Yes" if dup.get("reviewed_at") else "No",
+            })
+        st.dataframe(pd.DataFrame(duplicate_rows), use_container_width=True, hide_index=True)
+        if pending_duplicates:
+            st.markdown("### Review pending duplicate alerts")
+            review_options = {f'{x["email"]} · {x["seller_name"]} · {x["submit_date"]} (#{x["id"]})': x["id"] for x in pending_duplicates}
+            selected_review_label = st.selectbox("Select duplicate alert", list(review_options.keys()), key="duplicate_module_review_select")
+            if st.button("Mark selected alert as reviewed", type="primary"):
+                db.mark_duplicate_event_reviewed(review_options[selected_review_label])
+                st.rerun()
+            if st.button("Mark all filtered alerts as reviewed", key="duplicate_module_review_all"):
+                for duplicate in pending_duplicates:
+                    db.mark_duplicate_event_reviewed(duplicate["id"])
+                st.rerun()
+    else:
+        st.success("Abhi koi duplicate received mail record nahi hai.")
 
 elif page == "Payout Requests":
     st.markdown('<div class="hero"><h2>Seller payout requests</h2><p>Verify payout requests, then mark them paid only after payment has been completed.</p></div>', unsafe_allow_html=True)
