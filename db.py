@@ -112,6 +112,21 @@ def init_db():
     """)
 
     cur.execute("""
+        CREATE TABLE IF NOT EXISTS seller_broadcast_reports (
+            id BIGSERIAL PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            report_date TEXT NOT NULL,
+            report_day TEXT NOT NULL,
+            status_filter TEXT NOT NULL,
+            title TEXT NOT NULL,
+            account_lines TEXT NOT NULL DEFAULT '',
+            account_count INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        )
+    """)
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_seller_broadcast_reports_tenant ON seller_broadcast_reports (tenant_id, report_date, id DESC)")
+
+    cur.execute("""
         CREATE TABLE IF NOT EXISTS user_sessions (
             token TEXT PRIMARY KEY,
             tenant_id TEXT NOT NULL,
@@ -801,6 +816,101 @@ def dispatch_verified_reports(target_date: str) -> Tuple[bool, str, List[Dict]]:
     finally:
         cur.close()
         conn.close()
+
+
+def get_seller_broadcast_preview(target_date: str, status_filter: str = "All statuses") -> List[Dict]:
+    allowed = {"All statuses", "Good", "Bad / Returned", "Pending", "Duplicate", "Archived"}
+    if status_filter not in allowed:
+        raise ValueError("Invalid account status filter.")
+    conn = get_conn()
+    cur = conn.cursor()
+    q = """
+        SELECT a.tenant_id, u.name AS seller_name, a.email, a.status, a.defect_reason
+        FROM accounts a
+        JOIN users u ON u.tenant_id = a.tenant_id
+        WHERE u.role = 'seller' AND a.submit_date = %s
+    """
+    params = [target_date]
+    if status_filter == "Good":
+        q += " AND a.status = 'good'"
+    elif status_filter == "Bad / Returned":
+        q += " AND a.status = 'returned'"
+    elif status_filter == "Pending":
+        q += " AND a.status = 'pending'"
+    elif status_filter == "Duplicate":
+        q += " AND a.status = 'duplicate'"
+    elif status_filter == "Archived":
+        q += " AND a.status = 'archived'"
+    q += " ORDER BY u.name, a.id"
+    cur.execute(q, params)
+    rows = [dict(row) for row in cur.fetchall()]
+    cur.close()
+    conn.close()
+    # Keep duplicate detection private: sellers see duplicate rows as Pending.
+    for row in rows:
+        if row.get("status") == "duplicate":
+            row["status"] = "pending"
+            row["defect_reason"] = ""
+    return rows
+
+
+def send_seller_broadcast_report(target_date: str, status_filter: str = "All statuses") -> Tuple[bool, str, List[Dict]]:
+    rows = get_seller_broadcast_preview(target_date, status_filter)
+    if not rows:
+        return False, "Is date/status filter ke liye koi account nahi mila. Koi report send nahi hui.", []
+    day_name = datetime.strptime(target_date, "%Y-%m-%d").strftime("%A")
+    now = datetime.now(PKT).strftime("%Y-%m-%d %H:%M:%S")
+    grouped = {}
+    for row in rows:
+        grouped.setdefault(row["tenant_id"], {"seller": row["seller_name"], "lines": []})
+        status = (row.get("status") or "pending").replace("_", " ").title()
+        reason = (row.get("defect_reason") or "").strip()
+        line = f'{row["email"]} | {status}' + (f' | {reason}' if reason else '')
+        grouped[row["tenant_id"]]["lines"].append(line)
+
+    conn = get_conn()
+    cur = conn.cursor()
+    sent = []
+    try:
+        for tenant_id, item in grouped.items():
+            account_lines = "\\n".join(item["lines"])
+            title = f"Account Report - {target_date} ({status_filter})"
+            cur.execute("""
+                INSERT INTO seller_broadcast_reports (
+                    tenant_id, report_date, report_day, status_filter,
+                    title, account_lines, account_count, created_at
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id
+            """, (tenant_id, target_date, day_name, status_filter, title,
+                  account_lines, len(item["lines"]), now))
+            report_id = cur.fetchone()["id"]
+            sent.append({"seller": item["seller"], "account_count": len(item["lines"]), "report_id": report_id})
+        conn.commit()
+        st.cache_data.clear()
+        return True, f"{len(sent)} sellers ko {len(rows)} accounts ki report send ho gayi.", sent
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
+@st.cache_data(ttl=10, show_spinner=False)
+def get_seller_broadcast_reports(tenant_id: str) -> List[Dict]:
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("""
+        SELECT id, report_date, report_day, status_filter, title,
+               account_lines, account_count, created_at
+        FROM seller_broadcast_reports
+        WHERE tenant_id = %s
+        ORDER BY id DESC
+    """, (tenant_id,))
+    rows = [dict(row) for row in cur.fetchall()]
+    cur.close()
+    conn.close()
+    return rows
 
 
 @st.cache_data(ttl=15, show_spinner=False)
