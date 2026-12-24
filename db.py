@@ -710,6 +710,7 @@ def dispatch_verified_reports(target_date: str) -> Tuple[bool, str, List[Dict]]:
                     "total": existing["total_count"], "good": existing["good_count"],
                     "bad": existing["bad_count"], "payout": float(existing["payout_amount"]),
                     "status": "already_dispatched", "already_dispatched": True,
+                    "report_id": existing["id"], "whatsapp": seller["whatsapp"],
                     "message": f'Report #{existing["id"]} pehle se maujood hai; dobara create nahi hui.'
                 })
                 continue
