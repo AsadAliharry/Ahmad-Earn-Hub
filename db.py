@@ -464,6 +464,21 @@ def add_accounts(tenant_id: str, parsed_lines: List[Tuple[str, str]], submit_dat
     added = 0
     skipped = 0
     try:
+        # Self-heal the Order Number settings table before reading it. This protects
+        # seller submissions if an older deployment/database missed the init_db migration.
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS order_number_settings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                active_order_number TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        """)
+        cur.execute("""
+            INSERT INTO order_number_settings (id, active_order_number, updated_at)
+            VALUES (1, '1', %s)
+            ON CONFLICT (id) DO NOTHING
+        """, (created_at,))
+
         # Coordinate submissions with verification and final dispatch for this date.
         cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (s_date,))
         cur.execute("SELECT active_order_number FROM order_number_settings WHERE id = 1 FOR SHARE")
