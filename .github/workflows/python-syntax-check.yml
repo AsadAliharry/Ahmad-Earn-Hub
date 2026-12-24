@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [feature/seller-chat-admin-reports]
+    branches: [main, feature/seller-chat-admin-reports]
 
 jobs:
   compile:
