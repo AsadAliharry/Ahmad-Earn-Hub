@@ -146,7 +146,7 @@ if "admin_nav_jump" in st.session_state:
 with st.sidebar:
     brand()
     st.markdown('<div class="eyebrow">MANAGEMENT</div>', unsafe_allow_html=True)
-    page = st.radio("Admin navigation", ["Overview","Bulk Dispatch","Seller Management","Duplicate Mails","Payout Requests","Database History","Seller Chat","Admin Reports"], key="admin_nav", label_visibility="collapsed")
+    page = st.radio("Admin navigation", ["Overview","Bulk Dispatch","Seller Management","Duplicate Mails","Payout Requests","Database History","Seller Chat"], key="admin_nav", label_visibility="collapsed")
     st.markdown("---")
     st.markdown(f"**🛡️ {st.session_state.admin_user['name']}**")
     st.caption("Administrator access")
@@ -232,73 +232,119 @@ if page == "Overview":
             st.session_state["admin_nav_jump"]="Database History"; st.rerun()
 
 elif page == "Bulk Dispatch":
-    st.markdown('<div class="hero"><h2>Verification progress & bulk seller reports</h2><p>Save Good/Bad checks over multiple days. Unchecked accounts stay Pending and cannot be paid or dispatched as Good.</p></div>',unsafe_allow_html=True)
-    st.markdown('<div class="panel">',unsafe_allow_html=True)
-    st.subheader("1 · Select submission date")
-    if not dates:
-        st.info("Abhi kisi seller ne accounts upload nahi kiye.")
-    else:
-        target_date = st.selectbox("Submission date to verify", dates, index=0)
-        summary = db.get_date_verification_summary(target_date)
-        st.markdown("### Verification status")
-        v1,v2,v3,v4,v5 = st.columns(5)
-        v1.metric("Submitted", summary["total_count"])
-        v2.metric("Good", summary["good_count"])
-        v3.metric("Bad", summary["bad_count"])
-        v4.metric("Duplicates", summary["duplicate_count"])
-        v5.metric("Still pending", summary["pending_count"])
-        st.info("Aap aaj, kal ya parson jitne accounts check karein, unki Good aur Bad lists save karte rahein. Jo email abhi list mein nahi, woh Pending rahegi — automatically Good nahi hogi.")
+    st.markdown('<div class="hero"><h2>Bulk Dispatch</h2><p>Select an order, paste each account email with its Good/Bad status, and send seller reports in one step.</p></div>', unsafe_allow_html=True)
 
-        default_reason = st.selectbox("Default defect reason", ["Verify Required","Phone Number Required","Disabled / Banned","Wrong Password"])
-        st.markdown("### 2 · Save verification progress")
-        good_input = st.text_area("Good / Approved emails (one email per line)", height=130, key=f"good_accounts_{target_date}", placeholder="good1@example.com\ngood2@example.com")
-        st.markdown("#### Bad accounts · OCR or paste")
-        adm_ocr = st.file_uploader("Upload Bad Accounts Image", type=["png","jpg","jpeg","webp"], key=f"bad_ocr_{target_date}")
-        bad_text = ""
-        bad_widget_key = f"bad_accounts_{target_date}"
-        if adm_ocr:
-            with st.spinner("Image scan ho rahi hai..."):
-                raw = ocr_extractor.extract_text_from_image(adm_ocr)
-                ems = ocr_extractor.extract_emails_only(raw)
-                if ems:
-                    bad_text = "\n".join(ems)
-                    fingerprint = f"{adm_ocr.name}:{adm_ocr.size}"
-                    loaded_key = f"bad_ocr_loaded_{target_date}"
-                    if st.session_state.get(loaded_key) != fingerprint:
-                        st.session_state[bad_widget_key] = bad_text
-                        st.session_state[loaded_key] = fingerprint
-                    st.success(f"{len(ems)} bad emails screenshot se nikal aayi hain!")
-        bad_input = st.text_area("Bad / Returned emails (email | reason)", height=150, key=bad_widget_key, placeholder="bad1@example.com | Disabled / Banned")
-        if st.button("Save checked accounts only", type="primary"):
-            good_emails = [email.lower() for email in EMAIL_RE.findall(good_input or "")]
-            bad_map = parse_bad_emails_with_reasons(bad_input, default_reason)
-            if not good_emails and not bad_map:
-                st.warning("Pehle checked Good ya Bad emails enter karein.")
-            else:
-                saved = db.update_account_verification(target_date, good_emails, bad_map)
-                st.success(f'Progress saved: {saved["good_updated"]} Good and {saved["bad_updated"]} Bad account records updated. {saved["unmatched_emails"]} entries did not match an editable account or were already locked. Unchecked accounts are still Pending.')
+    current_order = db.get_active_order_number()
+    with st.expander("Order number for new seller submissions"):
+        with st.form("active_order_number_form"):
+            new_order = st.text_input("Active Order Number", value=current_order, max_chars=40)
+            save_order = st.form_submit_button("Save Order Number")
+        if save_order:
+            ok, msg = db.set_active_order_number(new_order)
+            st.success(msg) if ok else st.error(msg)
+            if ok:
                 st.rerun()
 
-        st.markdown("### 3 · Finalize and dispatch all seller reports")
-        current_summary = db.get_date_verification_summary(target_date)
-        if current_summary["pending_count"]:
-            st.warning(f'{current_summary["pending_count"]} accounts abhi Pending hain. Final reports aur payment calculations tab tak dispatch nahi hongi jab tak sab non-duplicate accounts verify na ho jayein.')
-        if st.button("Send all seller reports for this date", type="primary", disabled=current_summary["pending_count"] > 0):
-            ok, message, results = db.dispatch_verified_reports(target_date)
-            if ok and results:
-                st.success(message)
-                st.dataframe(pd.DataFrame(results), use_container_width=True, hide_index=True)
-                st.markdown("### Seller WhatsApp report links")
-                for item in results:
-                    phone = db.normalize_whatsapp(item.get("whatsapp") or "")
-                    if phone:
-                        msg = f'Ahmad Earn Hub report for {target_date}: Total {item["total"]}, Good {item["good"]}, Bad {item["bad"]}, Payment PKR {item["payout"]:,.2f}. Please open your Seller Reports for full details.'
-                        st.markdown(f'- **{item["seller"]}** · [Open WhatsApp report](https://wa.me/{phone}?text={quote(msg)})')
+    order_numbers = db.get_order_numbers()
+    if not order_numbers:
+        st.info("Abhi kisi seller ne accounts submit nahi kiye.")
+    else:
+        selected_order = st.selectbox(
+            "Select Order Number",
+            order_numbers,
+            index=order_numbers.index(current_order) if current_order in order_numbers else 0,
+            key="bulk_dispatch_order",
+        )
+        order_rows = db.get_order_accounts(selected_order)
+        sellers_count = len({row["tenant_id"] for row in order_rows})
+        st.caption(f"Order #{selected_order} · {len(order_rows)} accounts · {sellers_count} sellers")
+
+        st.markdown("### Enter account status")
+        st.text_area(
+            "Paste emails with status — one account per line",
+            height=230,
+            key=f"bulk_order_statuses_{selected_order}",
+            placeholder="good1@example.com | Good\nbad1@example.com | Bad | Wrong password\nbad2@example.com | Bad | Disabled / Banned",
+            help="Har account ka status likhein. Good ke liye: email | Good. Bad ke liye: email | Bad | reason. Bad reason zaroor likhein.",
+        )
+        status_text = st.session_state.get(f"bulk_order_statuses_{selected_order}", "")
+        st.caption("Reports selected Order Number ke tamam sellers ko unki original submission date ke mutabiq alag alag send hongi.")
+
+        if st.button("Save statuses & Send All Seller Reports", type="primary", use_container_width=True, key=f"bulk_send_{selected_order}"):
+            parsed_statuses = {}
+            parse_errors = []
+            for line_no, raw_line in enumerate((status_text or "").splitlines(), start=1):
+                line = raw_line.strip()
+                if not line:
+                    continue
+                match = EMAIL_RE.search(line)
+                if not match:
+                    parse_errors.append(f"Line {line_no}: email nahi mila.")
+                    continue
+                email_addr = match.group(0).lower()
+                if email_addr in parsed_statuses:
+                    parse_errors.append(f"Line {line_no}: {email_addr} do baar enter hua hai.")
+                    continue
+                rest = line[match.end():].strip()
+                rest = re.sub(r"^[\\s:|,;—–]+", "", rest).strip()
+                parts = [part.strip() for part in rest.split("|")]
+                status_value = (parts[0] if parts else "").lower()
+                if status_value in ("good", "approved"):
+                    parsed_statuses[email_addr] = {"status": "good", "reason": ""}
+                elif status_value in ("bad", "returned"):
+                    reason = "|".join(parts[1:]).strip() if len(parts) > 1 else ""
+                    if not reason:
+                        parse_errors.append(f"Line {line_no}: Bad email ke saath reason zaroor likhein.")
                     else:
-                        st.caption(f'{item["seller"]}: WhatsApp number missing.')
+                        parsed_statuses[email_addr] = {"status": "returned", "reason": reason}
+                else:
+                    parse_errors.append(f"Line {line_no}: status Good ya Bad hona chahiye.")
+
+            if parse_errors:
+                st.error("Entry check karein:\\n" + "\\n".join(parse_errors[:15]))
+            elif not parsed_statuses:
+                st.warning("Pehle email aur uska Good/Bad status enter karein.")
             else:
-                st.warning(message)
-    st.markdown("</div>", unsafe_allow_html=True)
+                saved = db.apply_order_statuses(selected_order, parsed_statuses)
+                if saved.get("unmatched"):
+                    st.error("Yeh emails selected Order Number mein nahi milin: " + ", ".join(saved["unmatched"]))
+                elif saved.get("missing"):
+                    st.error(f'{len(saved["missing"])} accounts ka status missing hai. Reports send karne se pehle har account ka Good/Bad status enter karein. Missing examples: ' + ", ".join(saved["missing"][:10]))
+                else:
+                    ok, message, results = db.dispatch_order_reports(selected_order)
+                    if ok:
+                        st.success(message)
+                        if results:
+                            result_df = pd.DataFrame(results)
+                            st.dataframe(result_df.drop(columns=["whatsapp"], errors="ignore"), use_container_width=True, hide_index=True)
+                            st.markdown("### WhatsApp report links")
+                            for item in results:
+                                phone = db.normalize_whatsapp(item.get("whatsapp") or "")
+                                if phone:
+                                    msg = f'Ahmad Earn Hub Order #{selected_order}: Date {item["date"]}, Total {item.get("total", 0)}, Good {item.get("good", 0)}, Bad {item.get("bad", 0)}, Payment PKR {item.get("payout", 0):,.2f}. Please check your Seller Reports.'
+                                    st.markdown(f'- **{item["seller"]}** · [Open WhatsApp report](https://wa.me/{phone}?text={quote(msg)})')
+                                else:
+                                    st.caption(f'{item["seller"]}: WhatsApp number missing.')
+                    else:
+                        st.warning(message)
+
+        st.markdown("### Live Order Dashboard")
+        live_rows = db.get_order_accounts(selected_order)
+        if live_rows:
+            live_df = pd.DataFrame(live_rows)
+            live_df["Good"] = live_df["status"].eq("good").astype(int)
+            live_df["Bad"] = live_df["status"].eq("returned").astype(int)
+            dash = live_df.groupby(["tenant_id", "seller_name", "submit_date", "custom_rate"], as_index=False).agg(
+                Total=("email", "count"), Good=("Good", "sum"), Bad=("Bad", "sum"))
+            dash["Payment PKR"] = dash["Good"] * dash["custom_rate"]
+            st.dataframe(
+                dash.rename(columns={"seller_name": "Seller", "submit_date": "Submission Date", "custom_rate": "Price / Account (PKR)"}).drop(columns=["tenant_id"]),
+                use_container_width=True,
+                hide_index=True,
+            )
+            st.caption("Dashboard mein sirf selected Order Number ke sellers hain. Payment = Good accounts × seller ka per-account rate. Duplicate/Pending accounts payable Good mein count nahi hote.")
+        else:
+            st.info("Is Order Number ke liye accounts nahi milin.")
 
 elif page == "Seller Management":
     st.markdown('<div class="hero"><h2>Seller management</h2><p>Review seller profiles, update custom rates and manage seller records.</p></div>',unsafe_allow_html=True)
@@ -547,69 +593,4 @@ elif page == "Seller Chat":
             )
             st.success(msg) if ok else st.warning(msg)
             if ok:
-                st.rerun()
-
-elif page == "Admin Reports":
-    st.markdown('<div class="hero"><h2>Order Reports</h2><p>Set your active order number, paste only Bad emails with their exact reasons, then send reports to every seller in that order.</p></div>', unsafe_allow_html=True)
-    current_order = db.get_active_order_number()
-    st.markdown("### Active Order Number")
-    with st.form("active_order_number_form"):
-        new_order = st.text_input("Order Number (Admin controlled)", value=current_order, max_chars=40)
-        save_order = st.form_submit_button("Save Active Order Number", type="primary")
-    if save_order:
-        ok, msg = db.set_active_order_number(new_order)
-        st.success(msg) if ok else st.error(msg)
-        if ok:
-            st.rerun()
-
-    order_numbers = db.get_order_numbers()
-    if not order_numbers:
-        st.info("Abhi koi account submission nahi hui.")
-    else:
-        selected_order = st.selectbox("Select Order Number to report", order_numbers,
-                                      index=order_numbers.index(current_order) if current_order in order_numbers else 0,
-                                      key="admin_report_order")
-        order_rows = db.get_order_accounts(selected_order)
-        sellers_count = len({r["tenant_id"] for r in order_rows})
-        st.caption(f"Order #{selected_order} · {len(order_rows)} accounts · {sellers_count} sellers · Multiple submission dates can belong to this same order.")
-        with st.container(border=True):
-            st.markdown("### Paste Bad emails with reasons")
-            bad_box = st.text_area("One Bad email per line — reason is required", height=190,
-                                   placeholder="bad1@example.com wrong password\nbad2@example.com verified\nbad3@example.com invalid account",
-                                   key=f"order_bad_box_{selected_order}")
-            st.caption("Only emails written here with a reason are marked Bad. All other non-duplicate accounts in this Order Number are marked Good. The reason is sent exactly as typed.")
-            if st.button("Save statuses and send report to all sellers", type="primary", use_container_width=True, key=f"send_order_{selected_order}"):
-                bad_map = {email: reason for email, reason in parse_bad_emails_with_reasons(bad_box or "", "").items() if reason.strip()}
-                unmatched = set(bad_map) - {r["email"].lower() for r in order_rows}
-                if unmatched:
-                    st.error("Some pasted emails do not belong to this Order Number: " + ", ".join(sorted(unmatched)))
-                else:
-                    saved = db.apply_order_bad_reasons(selected_order, bad_map)
-                    ok, message, results = db.dispatch_order_reports(selected_order)
-                    if ok:
-                        st.success(message)
-                        if results:
-                            result_df = pd.DataFrame(results)
-                            st.dataframe(result_df.drop(columns=["whatsapp"], errors="ignore"), use_container_width=True, hide_index=True)
-                            st.markdown("### Seller WhatsApp report links")
-                            for item in results:
-                                phone = db.normalize_whatsapp(item.get("whatsapp") or "")
-                                if phone:
-                                    msg = f'Ahmad Earn Hub Order #{selected_order}: Date {item["date"]}, Total {item.get("total", 0)}, Good {item.get("good", 0)}, Bad {item.get("bad", 0)}, Payment PKR {item.get("payout", 0):,.2f}. Please check your Seller Reports.'
-                                    st.markdown(f'- **{item["seller"]}** · [Open WhatsApp report](https://wa.me/{phone}?text={quote(msg)})')
-                        if saved["unmatched"]:
-                            st.warning("Unmatched pasted emails: " + ", ".join(saved["unmatched"]))
-                    else:
-                        st.warning(message)
-
-        st.markdown("### Live Order Dashboard")
-        live_rows = db.get_order_accounts(selected_order)
-        if live_rows:
-            live_df = pd.DataFrame(live_rows)
-            live_df["Good"] = live_df["status"].eq("good").astype(int)
-            live_df["Bad"] = live_df["status"].eq("returned").astype(int)
-            dash = live_df.groupby(["tenant_id", "seller_name", "submit_date", "custom_rate"], as_index=False).agg(
-                Total=("email", "count"), Good=("Good", "sum"), Bad=("Bad", "sum"))
-            dash["Payment PKR"] = dash["Good"] * dash["custom_rate"]
-            st.dataframe(dash.drop(columns=["tenant_id"]), use_container_width=True, hide_index=True)
-            st.caption("Pending/duplicate accounts are not counted as payable Good. Reports remain separated by each seller and original submission date.")
+                st.rerun()\n
