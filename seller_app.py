@@ -284,7 +284,7 @@ elif page == "Upload Accounts":
             st.warning("Koi valid email nahi mili.")
         else:
             added, skipped = db.add_accounts(tid, parsed, today_str)
-            st.success(f"Done! {added} accounts submit ho gaye ({skipped} duplicates skip hue).")
+            st.success(f"Submission processed successfully. {added} account records saved.")
     st.markdown("</div>", unsafe_allow_html=True)
 
 elif page == "Reports & History":
