@@ -144,7 +144,7 @@ with st.sidebar:
     st.markdown('<div class="eyebrow">MANAGEMENT</div>', unsafe_allow_html=True)
     page = st.radio("Admin navigation", ["Overview","Bulk Dispatch","Seller Management","Payout Requests","Database History","Seller Chat","Admin Reports"], key="admin_nav", label_visibility="collapsed")
     st.markdown("---")
-    st.markdown("**🛡️ Master Admin**")
+    st.markdown(f"**🛡️ {st.session_state.admin_user['name']}**")
     st.caption("Administrator access")
     st.markdown("---")
     if st.button("↪ Log out", use_container_width=True):
@@ -383,8 +383,10 @@ elif page == "Seller Chat":
                 left.markdown(f'**{message["sender_name"]}** · {"Admin" if is_admin else "Seller"}')
                 right.caption(message["created_at"])
                 st.write(message["message"])
-        reply = st.text_area("Reply to seller", key=f'admin_chat_reply_{chat_seller["tenant_id"]}', height=100)
-        if st.button("Send reply", type="primary", key=f'admin_chat_send_{chat_seller["tenant_id"]}'):
+        with st.form(f'admin_chat_form_{chat_seller["tenant_id"]}', clear_on_submit=True):
+            reply = st.text_area("Reply to seller", height=100)
+            send_reply = st.form_submit_button("Send reply", type="primary")
+        if send_reply:
             ok, msg = db.send_seller_chat_message(
                 chat_seller["tenant_id"], st.session_state.admin_user["tenant_id"], "admin", reply
             )
