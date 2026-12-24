@@ -429,9 +429,15 @@ def add_accounts(tenant_id: str, parsed_lines: List[Tuple[str, str]], submit_dat
             cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (em_clean,))
             # Same seller + same date: keep one account row, but create a private admin alert.
             cur.execute("""
-                SELECT id, tenant_id, submit_date, status
-                FROM accounts
-                WHERE tenant_id = %s AND email = %s AND submit_date = %s
+                SELECT a.id, a.tenant_id, a.submit_date, a.status,
+                       original.id AS original_id,
+                       original.tenant_id AS original_tenant_id,
+                       original.submit_date AS original_submit_date,
+                       original.status AS original_status
+                FROM accounts a
+                JOIN accounts original
+                  ON original.id = COALESCE(a.duplicate_of_account_id, a.id)
+                WHERE a.tenant_id = %s AND a.email = %s AND a.submit_date = %s
                 LIMIT 1
             """, (tenant_id, em_clean, s_date))
             same_day_existing = cur.fetchone()
@@ -440,7 +446,7 @@ def add_accounts(tenant_id: str, parsed_lines: List[Tuple[str, str]], submit_dat
                     SELECT id, good_count, bad_count, payout_amount, payout_status
                     FROM reports WHERE tenant_id = %s AND report_date = %s
                     ORDER BY id DESC LIMIT 1
-                """, (tenant_id, s_date))
+                """, (same_day_existing["original_tenant_id"], same_day_existing["original_submit_date"]))
                 same_day_report = cur.fetchone() or {}
                 cur.execute("""
                     INSERT INTO duplicate_events (
@@ -452,7 +458,8 @@ def add_accounts(tenant_id: str, parsed_lines: List[Tuple[str, str]], submit_dat
                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """, (
                     same_day_existing["id"], tenant_id, em_clean, s_date,
-                    same_day_existing["id"], tenant_id, s_date, same_day_existing["status"],
+                    same_day_existing["original_id"], same_day_existing["original_tenant_id"],
+                    same_day_existing["original_submit_date"], same_day_existing["original_status"],
                     same_day_report.get("id"), same_day_report.get("good_count", 0),
                     same_day_report.get("bad_count", 0), same_day_report.get("payout_amount", 0),
                     same_day_report.get("payout_status", "unpaid"), created_at
@@ -462,19 +469,21 @@ def add_accounts(tenant_id: str, parsed_lines: List[Tuple[str, str]], submit_dat
 
             # Search the complete history across all sellers and dates before inserting.
             cur.execute("""
-                SELECT a.id, a.tenant_id, a.submit_date, a.status,
-                       COALESCE(r.id, NULL) AS previous_report_id,
+                SELECT original.id, original.tenant_id, original.submit_date, original.status,
+                       r.id AS previous_report_id,
                        COALESCE(r.good_count, 0) AS previous_good_count,
                        COALESCE(r.bad_count, 0) AS previous_bad_count,
                        COALESCE(r.payout_amount, 0) AS previous_payout,
                        COALESCE(r.payout_status, 'unpaid') AS previous_payout_status
                 FROM accounts a
+                JOIN accounts original
+                  ON original.id = COALESCE(a.duplicate_of_account_id, a.id)
                 LEFT JOIN (
                     SELECT DISTINCT ON (tenant_id, report_date)
                            tenant_id, report_date, id, good_count, bad_count,
                            payout_amount, payout_status
                     FROM reports ORDER BY tenant_id, report_date, id DESC
-                ) r ON r.tenant_id = a.tenant_id AND r.report_date = a.submit_date
+                ) r ON r.tenant_id = original.tenant_id AND r.report_date = original.submit_date
                 WHERE a.email = %s
                 ORDER BY a.id DESC
                 LIMIT 1
@@ -493,8 +502,6 @@ def add_accounts(tenant_id: str, parsed_lines: List[Tuple[str, str]], submit_dat
             ))
             account_id = cur.fetchone()["id"]
             if previous:
-                cur.execute("SELECT name FROM users WHERE tenant_id = %s", (previous["tenant_id"],))
-                prev_seller = cur.fetchone()
                 cur.execute("""
                     INSERT INTO duplicate_events (
                         account_id, tenant_id, email, submit_date, previous_account_id,
