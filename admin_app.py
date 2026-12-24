@@ -166,6 +166,13 @@ today_accounts = db.get_accounts(submit_date=today_str, include_archived=True, a
 unreviewed_duplicates = db.get_duplicate_events(unreviewed_only=True)
 if unreviewed_duplicates:
     st.warning(f"⚠️ {len(unreviewed_duplicates)} confidential duplicate-account alert(s) need admin review. Sellers are not shown these alerts.")
+my_admin_reports = db.get_admin_reports(st.session_state.admin_user["tenant_id"])
+unread_admin_reports = sum(
+    1 for report in my_admin_reports
+    if report["recipient_tenant_id"] == st.session_state.admin_user["tenant_id"] and not report.get("read_at")
+)
+if unread_admin_reports:
+    st.info(f"📨 You have {unread_admin_reports} unread internal report(s) from another admin.")
 
 st.markdown('<div class="eyebrow">ADMIN PORTAL / CONTROL CENTER</div>', unsafe_allow_html=True)
 head_l,head_r = st.columns([3,1])
@@ -236,14 +243,20 @@ elif page == "Bulk Dispatch":
         st.markdown("#### Bad accounts · OCR or paste")
         adm_ocr = st.file_uploader("Upload Bad Accounts Image", type=["png","jpg","jpeg","webp"], key=f"bad_ocr_{target_date}")
         bad_text = ""
+        bad_widget_key = f"bad_accounts_{target_date}"
         if adm_ocr:
             with st.spinner("Image scan ho rahi hai..."):
                 raw = ocr_extractor.extract_text_from_image(adm_ocr)
                 ems = ocr_extractor.extract_emails_only(raw)
                 if ems:
                     bad_text = "\n".join(ems)
+                    fingerprint = f"{adm_ocr.name}:{adm_ocr.size}"
+                    loaded_key = f"bad_ocr_loaded_{target_date}"
+                    if st.session_state.get(loaded_key) != fingerprint:
+                        st.session_state[bad_widget_key] = bad_text
+                        st.session_state[loaded_key] = fingerprint
                     st.success(f"{len(ems)} bad emails screenshot se nikal aayi hain!")
-        bad_input = st.text_area("Bad / Returned emails (email | reason)", value=bad_text, height=150, key=f"bad_accounts_{target_date}", placeholder="bad1@example.com | Disabled / Banned")
+        bad_input = st.text_area("Bad / Returned emails (email | reason)", height=150, key=bad_widget_key, placeholder="bad1@example.com | Disabled / Banned")
         if st.button("Save checked accounts only", type="primary"):
             good_emails = [email.lower() for email in EMAIL_RE.findall(good_input or "")]
             bad_map = parse_bad_emails_with_reasons(bad_input, default_reason)
