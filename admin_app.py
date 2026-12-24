@@ -401,9 +401,18 @@ elif page == "Payout Requests":
                     st.markdown("#### Reports included in this payout request")
                     st.dataframe(pd.DataFrame(req_reports)[["report_date","total_count","good_count","bad_count","rate_applied","payout_amount","payout_status"]], use_container_width=True, hide_index=True)
                     for report in req_reports:
-                        if report.get("bad_emails_json"):
-                            with st.expander(f'Bad / returned list · {report["report_date"]}'):
-                                st.code(report["bad_emails_json"], language=None)
+                        report_lists = db.get_report_account_lists(req["tenant_id"], report["report_date"])
+                        with st.expander(f'Account verification details · {report["report_date"]}'):
+                            st.markdown(f'**Good / Approved ({len(report_lists["good_emails"])}):**')
+                            if report_lists["good_emails"]:
+                                st.code("\n".join(report_lists["good_emails"]), language=None)
+                            else:
+                                st.caption("No Good accounts.")
+                            st.markdown(f'**Bad / Returned ({len(report_lists["bad_lines"])}):**')
+                            if report_lists["bad_lines"]:
+                                st.code("\n".join(report_lists["bad_lines"]), language=None)
+                            else:
+                                st.caption("No returned accounts.")
                 note = st.text_input("Admin note (optional)", value=req.get("admin_note") or "", key=f'payout_note_{req["id"]}')
                 if req["status"] == "pending":
                     if st.button("Verify request", key=f'verify_payout_{req["id"]}', type="primary"):
