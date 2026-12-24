@@ -273,6 +273,7 @@ def delete_seller_completely(tenant_id: str):
     conn = get_conn()
     cur = conn.cursor()
     cur.execute("DELETE FROM user_sessions WHERE tenant_id = %s", (tenant_id,))
+    cur.execute("DELETE FROM payout_requests WHERE tenant_id = %s", (tenant_id,))
     cur.execute("DELETE FROM accounts WHERE tenant_id = %s", (tenant_id,))
     cur.execute("DELETE FROM reports WHERE tenant_id = %s", (tenant_id,))
     cur.execute("DELETE FROM users WHERE tenant_id = %s AND role = 'seller'", (tenant_id,))
