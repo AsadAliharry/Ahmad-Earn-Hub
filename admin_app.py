@@ -251,7 +251,7 @@ elif page == "Bulk Dispatch":
                 st.warning("Pehle checked Good ya Bad emails enter karein.")
             else:
                 saved = db.update_account_verification(target_date, good_emails, bad_map)
-                st.success(f'Progress saved: {saved["good_updated"]} Good and {saved["bad_updated"]} Bad account records updated. Unchecked accounts are still Pending.')
+                st.success(f'Progress saved: {saved["good_updated"]} Good and {saved["bad_updated"]} Bad account records updated. {saved["unmatched_emails"]} entries did not match an editable account or were already locked. Unchecked accounts are still Pending.')
                 st.rerun()
 
         st.markdown("### 3 · Finalize and dispatch all seller reports")
@@ -269,7 +269,7 @@ elif page == "Bulk Dispatch":
                     if phone and not item.get("already_dispatched"):
                         msg = f'Ahmad Earn Hub report for {target_date}: Total {item["total"]}, Good {item["good"]}, Bad {item["bad"]}, Payment PKR {item["payout"]:,.2f}. Please open your Seller Reports for full details.'
                         st.markdown(f'- **{item["seller"]}** · [Open WhatsApp report](https://wa.me/{phone}?text={quote(msg)})')
-                    elif not phone:
+                    elif not phone and not item.get("already_dispatched"):
                         st.caption(f'{item["seller"]}: WhatsApp number missing.')
             else:
                 st.warning(message)
