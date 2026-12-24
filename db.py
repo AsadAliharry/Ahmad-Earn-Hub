@@ -191,6 +191,7 @@ def register_seller(name: str, email: str, password: str, whatsapp: str = "") ->
             VALUES (%s, %s, %s, %s, 'seller', 100.0, %s, %s)
         """, (tenant_id, name.strip(), email, hash_password(password), whatsapp.strip(), now))
         conn.commit()
+        st.cache_data.clear()
         return True, "Account ban gaya! Ab login karein."
     except psycopg2.errors.UniqueViolation:
         conn.rollback()
@@ -226,6 +227,7 @@ def update_payout_profile(tenant_id: str, method: str, account: str, whatsapp: s
     conn.commit()
     cur.close()
     conn.close()
+    st.cache_data.clear()
 
 
 def update_seller_rate(tenant_id: str, rate: float):
@@ -235,8 +237,10 @@ def update_seller_rate(tenant_id: str, rate: float):
     conn.commit()
     cur.close()
     conn.close()
+    st.cache_data.clear()
 
 
+@st.cache_data(ttl=15, show_spinner=False)
 def get_all_sellers() -> List[Dict]:
     conn = get_conn()
     cur = conn.cursor()
@@ -248,7 +252,6 @@ def get_all_sellers() -> List[Dict]:
 
 
 def delete_seller_completely(tenant_id: str):
-    """Seller ka account, login, sessions, accounts aur reports hamesha ke liye delete karein."""
     if tenant_id == "TENANT-ADMIN":
         return
     conn = get_conn()
@@ -260,10 +263,10 @@ def delete_seller_completely(tenant_id: str):
     conn.commit()
     cur.close()
     conn.close()
+    st.cache_data.clear()
 
 
 def delete_records_by_date(target_date: str):
-    """Kisi khas date ke tamam accounts aur reports delete karein."""
     conn = get_conn()
     cur = conn.cursor()
     if target_date == "ALL":
@@ -275,6 +278,7 @@ def delete_records_by_date(target_date: str):
     conn.commit()
     cur.close()
     conn.close()
+    st.cache_data.clear()
 
 
 # ---------- ACCOUNTS & REPORTS ----------
@@ -305,9 +309,11 @@ def add_accounts(tenant_id: str, parsed_lines: List[Tuple[str, str]], submit_dat
     conn.commit()
     cur.close()
     conn.close()
+    st.cache_data.clear()
     return added, skipped
 
 
+@st.cache_data(ttl=15, show_spinner=False)
 def get_available_dates() -> List[str]:
     conn = get_conn()
     cur = conn.cursor()
@@ -318,6 +324,7 @@ def get_available_dates() -> List[str]:
     return [r["submit_date"] for r in rows]
 
 
+@st.cache_data(ttl=15, show_spinner=False)
 def get_accounts(tenant_id: Optional[str] = None, submit_date: Optional[str] = None, include_archived: bool = True) -> List[Dict]:
     conn = get_conn()
     cur = conn.cursor()
@@ -345,10 +352,6 @@ def get_accounts(tenant_id: Optional[str] = None, submit_date: Optional[str] = N
 
 
 def dispatch_bulk_report(bad_email_reasons: Dict[str, str], default_reason: str, target_date: str) -> List[Dict]:
-    """
-    Har bad email ke liye uski makhsoos wajah (defect reason) save hoti hai.
-    bad_email_reasons = {"abc@gmail.com": "Verify Required", "xyz@gmail.com": "Wrong Password"}
-    """
     bad_map = {k.strip().lower(): (v.strip() if v and v.strip() else default_reason) for k, v in bad_email_reasons.items() if k.strip()}
     day_name = datetime.strptime(target_date, "%Y-%m-%d").strftime("%A")
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -427,9 +430,11 @@ def dispatch_bulk_report(bad_email_reasons: Dict[str, str], default_reason: str,
     conn.commit()
     cur.close()
     conn.close()
+    st.cache_data.clear()
     return results
 
 
+@st.cache_data(ttl=15, show_spinner=False)
 def get_reports(tenant_id: Optional[str] = None, report_date: Optional[str] = None) -> List[Dict]:
     conn = get_conn()
     cur = conn.cursor()
@@ -464,3 +469,4 @@ def archive_seller_day(tenant_id: str, target_date: str):
     conn.commit()
     cur.close()
     conn.close()
+    st.cache_data.clear()
