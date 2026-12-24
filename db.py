@@ -297,17 +297,26 @@ def authenticate(email: str, password: str, required_role: Optional[str] = None)
     return dict(row)
 
 
-def update_payout_profile(tenant_id: str, method: str, account: str, whatsapp: str):
+def update_payout_profile(tenant_id: str, method: str, account: str, whatsapp: str) -> Tuple[bool, str]:
+    clean_whatsapp = "".join(ch for ch in (whatsapp or "") if ch.isdigit())
+    if len(clean_whatsapp) < 10 or len(clean_whatsapp) > 15:
+        return False, "Valid WhatsApp number lazmi hai (country code ke sath)."
     conn = get_conn()
     cur = conn.cursor()
-    cur.execute("""
-        UPDATE users SET payout_method = %s, payout_account = %s, whatsapp = %s
-        WHERE tenant_id = %s
-    """, (method.strip(), account.strip(), whatsapp.strip(), tenant_id))
-    conn.commit()
-    cur.close()
-    conn.close()
-    st.cache_data.clear()
+    try:
+        cur.execute("""
+            UPDATE users SET payout_method = %s, payout_account = %s, whatsapp = %s
+            WHERE tenant_id = %s AND role = 'seller'
+        """, (method.strip(), account.strip(), clean_whatsapp, tenant_id))
+        conn.commit()
+        st.cache_data.clear()
+        return True, "Payout profile update ho gaya."
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
 
 
 def update_seller_rate(tenant_id: str, rate: float):
@@ -576,6 +585,8 @@ def dispatch_bulk_report(bad_email_reasons: Dict[str, str], default_reason: str,
             bad_count = len(bad_lines)
             good_count = len(good_ids)
             payout = round(good_count * rate, 2)
+            # Duplicate rows affect payable totals but their identity is never exposed in seller reports.
+            seller_visible_bad_lines = [line for line in bad_lines if "DUPLICATE:" not in line]
             report_status = "has_defects" if bad_count else "all_good"
             if bad_count == 0:
                 message = f"All Good! ({target_date} - {day_name}) aapke tamam {total_count} accounts clear hain. Admin se report/payment le lein."
@@ -592,7 +603,7 @@ def dispatch_bulk_report(bad_email_reasons: Dict[str, str], default_reason: str,
                 RETURNING id
             """, (
                 tid, target_date, day_name, total_count, good_count, bad_count,
-                rate, payout, report_status, message, "\n".join(bad_lines), now
+                rate, payout, report_status, message, "\n".join(seller_visible_bad_lines), now
             ))
             report_id = cur.fetchone()["id"]
             results.append({
