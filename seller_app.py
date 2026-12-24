@@ -1,11 +1,14 @@
 import streamlit as st
 import pandas as pd
-from datetime import datetime, timedelta
+from datetime import datetime
+from zoneinfo import ZoneInfo, timedelta
 from io import BytesIO
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+PKT = ZoneInfo("Asia/Karachi")
+
 import db
 import ocr_extractor
 
@@ -182,8 +185,8 @@ if not st.session_state.seller_user:
 # ---------- SELLER WORKSPACE ----------
 user = st.session_state.seller_user
 tid = user["tenant_id"]
-today_str = datetime.now().strftime("%Y-%m-%d")
-today_day = datetime.now().strftime("%A")
+today_str = datetime.now(PKT).strftime("%Y-%m-%d")
+today_day = datetime.now(PKT).strftime("%A")
 all_accounts = db.get_accounts(tenant_id=tid, include_archived=True)
 active_accounts = db.get_accounts(tenant_id=tid, include_archived=False)
 reports = db.get_reports(tenant_id=tid)
