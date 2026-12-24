@@ -92,6 +92,7 @@ div[data-testid="stVerticalBlockBorderWrapper"]{border-radius:16px!important;bor
 def brand():
     st.markdown('<div class="brand-mark"><div class="brand-icon">A</div><div><div class="brand-name">Ahmad Earn Hub</div><div class="brand-sub">SELLER WORKSPACE</div></div></div>', unsafe_allow_html=True)
 
+# Deployment sync marker: ensures Streamlit Cloud rebuilds with the DB self-healing migration in db.py.
 @st.cache_resource
 def setup_db():
     db.init_db()
