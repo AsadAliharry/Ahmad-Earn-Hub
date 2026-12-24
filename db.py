@@ -415,13 +415,36 @@ def add_accounts(tenant_id: str, parsed_lines: List[Tuple[str, str]], submit_dat
             em_clean = em.strip().lower()
             if not em_clean or "@" not in em_clean:
                 continue
-            # Same seller + same date is a duplicate upload row, so do not create a second copy.
+            # Same seller + same date: keep one account row, but create a private admin alert.
             cur.execute("""
-                SELECT id FROM accounts
+                SELECT id, tenant_id, submit_date, status
+                FROM accounts
                 WHERE tenant_id = %s AND email = %s AND submit_date = %s
                 LIMIT 1
             """, (tenant_id, em_clean, s_date))
-            if cur.fetchone():
+            same_day_existing = cur.fetchone()
+            if same_day_existing:
+                cur.execute("""
+                    SELECT id, good_count, bad_count, payout_amount, payout_status
+                    FROM reports WHERE tenant_id = %s AND report_date = %s
+                    ORDER BY id DESC LIMIT 1
+                """, (tenant_id, s_date))
+                same_day_report = cur.fetchone() or {}
+                cur.execute("""
+                    INSERT INTO duplicate_events (
+                        account_id, tenant_id, email, submit_date, previous_account_id,
+                        previous_tenant_id, previous_submit_date, previous_status,
+                        previous_report_id, previous_good_count, previous_bad_count,
+                        previous_payout, previous_payout_status, created_at
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                """, (
+                    same_day_existing["id"], tenant_id, em_clean, s_date,
+                    same_day_existing["id"], tenant_id, s_date, same_day_existing["status"],
+                    same_day_report.get("id"), same_day_report.get("good_count", 0),
+                    same_day_report.get("bad_count", 0), same_day_report.get("payout_amount", 0),
+                    same_day_report.get("payout_status", "unpaid"), created_at
+                ))
                 skipped += 1
                 continue
 
@@ -1083,10 +1106,9 @@ def get_daily_archive(target_date: str = "ALL") -> List[Dict]:
     query = query.replace(
         "LEFT JOIN reports r ON r.tenant_id = a.tenant_id AND r.report_date = a.submit_date",
         """LEFT JOIN (
-            SELECT tenant_id, report_date, MAX(id) AS id,
-                   MAX(payout_amount) AS payout_amount,
-                   MAX(payout_status) AS payout_status
-            FROM reports GROUP BY tenant_id, report_date
+            SELECT DISTINCT ON (tenant_id, report_date)
+                   tenant_id, report_date, id, payout_amount, payout_status
+            FROM reports ORDER BY tenant_id, report_date, id DESC
         ) r ON r.tenant_id = a.tenant_id AND r.report_date = a.submit_date"""
     )
     query += " GROUP BY a.submit_date, a.tenant_id, u.name, u.whatsapp ORDER BY a.submit_date DESC, u.name"
