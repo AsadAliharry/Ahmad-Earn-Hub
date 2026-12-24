@@ -948,6 +948,54 @@ def apply_order_bad_reasons(order_number: str, bad_reasons: Dict[str, str]) -> D
 
 
 
+def apply_order_statuses(order_number: str, statuses: Dict[str, Dict[str, str]]) -> Dict:
+    """Apply explicit Good/Bad statuses for every non-duplicate account in an order."""
+    clean = {}
+    for email, item in (statuses or {}).items():
+        key = (email or "").strip().lower()
+        status = (item.get("status") or "").strip().lower()
+        reason = (item.get("reason") or "").strip()
+        if not key or status not in ("good", "returned"):
+            continue
+        if status == "returned" and not reason:
+            continue
+        clean[key] = {"status": status, "reason": reason}
+
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("ORDER:" + order_number,))
+        cur.execute("SELECT id, email, status FROM accounts WHERE order_number = %s FOR UPDATE", (order_number,))
+        rows = cur.fetchall()
+        known = {row["email"].lower() for row in rows}
+        editable = [row for row in rows if row["status"] not in ("duplicate", "archived")]
+        unmatched = sorted(set(clean) - known)
+        missing = sorted(row["email"] for row in editable if row["email"].lower() not in clean)
+        if unmatched or missing:
+            conn.rollback()
+            return {"good_count": 0, "bad_count": 0, "unmatched": unmatched, "missing": missing}
+
+        good_count = 0
+        bad_count = 0
+        for row in editable:
+            item = clean[row["email"].lower()]
+            if item["status"] == "good":
+                cur.execute("UPDATE accounts SET status = 'good', defect_reason = '' WHERE id = %s", (row["id"],))
+                good_count += 1
+            else:
+                cur.execute("UPDATE accounts SET status = 'returned', defect_reason = %s WHERE id = %s", (item["reason"], row["id"]))
+                bad_count += 1
+        conn.commit()
+        st.cache_data.clear()
+        return {"good_count": good_count, "bad_count": bad_count, "unmatched": [], "missing": []}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
 def dispatch_order_reports(order_number: str) -> Tuple[bool, str, List[Dict]]:
     """Create one date-specific report per seller within an Admin-selected order number."""
     conn = get_conn(); cur = conn.cursor()
