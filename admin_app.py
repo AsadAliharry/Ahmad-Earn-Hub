@@ -392,7 +392,7 @@ elif page == "Database History":
         st.download_button("Download date-wise archive CSV", data=archive_df.to_csv(index=False), file_name=f"daily_archive_{f_date}.csv", mime="text/csv")
     else:
         st.info("Selected date ke liye archive records nahi mile.")
-    all_accs = db.get_accounts(submit_date=f_date,include_archived=True)
+    all_accs = db.get_accounts(submit_date=f_date,include_archived=True,admin_view=True)
     if all_accs:
         df_all = pd.DataFrame(all_accs)[["submit_date","submit_day","seller_name","email","status","defect_reason"]]
         st.dataframe(df_all,use_container_width=True,hide_index=True)
