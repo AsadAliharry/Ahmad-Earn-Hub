@@ -1242,14 +1242,58 @@ def get_daily_archive(target_date: str = "ALL") -> List[Dict]:
     return [dict(row) for row in rows]
 
 
+def get_report_account_lists(tenant_id: str, report_date: str) -> Dict:
+    """Return seller-visible Good/Bad lists, including legacy rows archived by older app versions."""
+    accounts = get_accounts(tenant_id=tenant_id, submit_date=report_date, include_archived=True)
+    reports = get_reports(tenant_id=tenant_id, report_date=report_date)
+    report = reports[0] if reports else {}
+    bad_reasons = {}
+    for line in (report.get("bad_emails_json") or "").splitlines():
+        if not line.strip():
+            continue
+        parts = line.split(" — ", 1)
+        email = parts[0].strip().lower()
+        reason = parts[1].strip() if len(parts) > 1 else "Returned / Bad"
+        bad_reasons[email] = reason
+    good_emails = []
+    bad_lines = []
+    for account in accounts:
+        email = account["email"]
+        status = account["status"]
+        if status == "good" or (status == "archived" and email.lower() not in bad_reasons):
+            good_emails.append(email)
+        elif status == "returned":
+            bad_lines.append(f'{email} — {account.get("defect_reason") or bad_reasons.get(email.lower(), "Returned / Bad")}')
+        elif status == "archived" and email.lower() in bad_reasons:
+            bad_lines.append(f'{email} — {bad_reasons[email.lower()]}')
+    return {"good_emails": good_emails, "bad_lines": bad_lines}
+
+
 @st.cache_data(ttl=10, show_spinner=False)
 def get_bad_accounts_for_giving_report(target_date: str, tenant_id: Optional[str] = None) -> List[Dict]:
     conn = get_conn()
     cur = conn.cursor()
     query = """
-        SELECT a.email, a.defect_reason, a.status, a.submit_date, u.name AS seller_name
-        FROM accounts a JOIN users u ON u.tenant_id = a.tenant_id
-        WHERE a.submit_date = %s AND a.status IN ('returned', 'duplicate')
+        SELECT a.email, a.defect_reason,
+               CASE
+                   WHEN a.status = 'archived'
+                    AND POSITION(a.email IN COALESCE(r.bad_emails_json, '')) > 0
+                   THEN 'returned'
+                   ELSE a.status
+               END AS status,
+               a.submit_date, u.name AS seller_name
+        FROM accounts a
+        JOIN users u ON u.tenant_id = a.tenant_id
+        LEFT JOIN (
+            SELECT DISTINCT ON (tenant_id, report_date)
+                   tenant_id, report_date, bad_emails_json
+            FROM reports ORDER BY tenant_id, report_date, id DESC
+        ) r ON r.tenant_id = a.tenant_id AND r.report_date = a.submit_date
+        WHERE a.submit_date = %s
+          AND (
+              a.status IN ('returned', 'duplicate')
+              OR (a.status = 'archived' AND POSITION(a.email IN COALESCE(r.bad_emails_json, '')) > 0)
+          )
     """
     params = [target_date]
     if tenant_id:
