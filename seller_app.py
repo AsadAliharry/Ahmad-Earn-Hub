@@ -385,9 +385,12 @@ elif page == "Payout Profile":
     acc_no = st.text_input("Account Number / IBAN / Wallet", value=user.get("payout_account",""))
     wa = st.text_input("WhatsApp Number", value=user.get("whatsapp",""))
     if st.button("Save payout profile", type="primary"):
-        db.update_payout_profile(tid, method, acc_no, wa)
-        user["payout_method"] = method
-        user["payout_account"] = acc_no
-        user["whatsapp"] = wa
-        st.success("Payout profile save ho gaya!")
+        ok, msg = db.update_payout_profile(tid, method, acc_no, wa)
+        if ok:
+            user["payout_method"] = method
+            user["payout_account"] = acc_no
+            user["whatsapp"] = "".join(ch for ch in wa if ch.isdigit())
+            st.success(msg)
+        else:
+            st.error(msg)
     st.markdown("</div>", unsafe_allow_html=True)
