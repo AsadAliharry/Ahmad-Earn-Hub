@@ -244,7 +244,7 @@ elif page == "Bulk Dispatch":
                 st.dataframe(pd.DataFrame(results),use_container_width=True,hide_index=True)
                 st.markdown("### Seller WhatsApp report links")
                 for item in results:
-                    phone = "".join(ch for ch in str(item.get("whatsapp") or "") if ch.isdigit())
+                    phone = db.normalize_whatsapp(item.get("whatsapp") or "")
                     if phone and not item.get("already_dispatched"):
                         msg = f'Ahmad Earn Hub report for {target_date}: Total {item["total"]}, Good {item["good"]}, Bad {item["bad"]}, Payment PKR {item["payout"]:,.2f}. Please open your Seller Reports for full details.'
                         st.markdown(f'- **{item["seller"]}** · [Open WhatsApp report](https://wa.me/{phone}?text={quote(msg)})')
@@ -265,7 +265,7 @@ elif page == "Seller Management":
         c1.metric("Custom rate (PKR)",sel["custom_rate"])
         c2.metric("Payout method",sel["payout_method"] or "Not set")
         c3.metric("Account / IBAN",sel["payout_account"] or "Not set")
-        seller_phone = "".join(ch for ch in str(sel.get("whatsapp") or "") if ch.isdigit())
+        seller_phone = db.normalize_whatsapp(sel.get("whatsapp") or "")
         st.markdown(f'**WhatsApp:** {sel.get("whatsapp") or "Not provided"}' + (f' · [Contact seller](https://wa.me/{seller_phone})' if seller_phone else ""))
         with st.form(f'edit_seller_whatsapp_{sel["tenant_id"]}'):
             wa_edit = st.text_input("Seller WhatsApp (country code required)", value=sel.get("whatsapp") or "")
@@ -365,7 +365,7 @@ elif page == "Payout Requests":
                 st.write(f'**Payout method:** {req.get("payout_method") or "Not set"}')
                 st.write(f'**Account / Wallet:** {req.get("payout_account") or "Not set"}')
                 seller_record = next((x for x in sellers if x["tenant_id"] == req["tenant_id"]), {})
-                req_phone = "".join(ch for ch in str(seller_record.get("whatsapp") or "") if ch.isdigit())
+                req_phone = db.normalize_whatsapp(seller_record.get("whatsapp") or "")
                 st.write(f'**Seller WhatsApp:** {seller_record.get("whatsapp") or "Not provided"}')
                 if req_phone:
                     st.markdown(f'[Contact seller on WhatsApp](https://wa.me/{req_phone})')
@@ -491,7 +491,7 @@ elif page == "Admin Reports":
                     payload = bad_text.encode("utf-8")
                     ok, msg = db.send_admin_report(st.session_state.admin_user["tenant_id"], recipient["tenant_id"], f"Giving Report - {giving_date}", giving_message, f"giving_report_{giving_date}.txt", payload)
                     st.success(msg) if ok else st.error(msg)
-                    wa_digits = "".join(ch for ch in friend_whatsapp if ch.isdigit())
+                    wa_digits = db.normalize_whatsapp(friend_whatsapp)
                     if ok and wa_digits:
                         wa_message = (
                             f"Ahmad Earn Hub — Giving Report for {giving_date}\n"
