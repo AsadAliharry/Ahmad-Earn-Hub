@@ -7,6 +7,79 @@ import ocr_extractor
 
 st.set_page_config(page_title="Admin Panel | Ahmad Earn Hub", page_icon="🛡️", layout="wide")
 
+# ---------- ADMIN THEME (VISUAL ONLY) ----------
+st.markdown(
+    """
+    <style>
+    :root {
+        --admin-bg: #0b1220;
+        --admin-panel: #111c2e;
+        --admin-line: #26364d;
+        --admin-text: #e8eef8;
+        --admin-muted: #9aabc2;
+        --admin-blue: #3988ff;
+        --admin-mint: #36d6ad;
+    }
+    .stApp {
+        background: radial-gradient(ellipse at 12% 0%, #172944 0%, #0b1424 43%, #09111e 100%);
+        color: var(--admin-text);
+    }
+    [data-testid="stHeader"] { background: rgba(11, 18, 32, .9); }
+    [data-testid="stSidebar"] {
+        background: linear-gradient(180deg, #101d31 0%, #0d1728 100%);
+        border-right: 1px solid var(--admin-line);
+    }
+    [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p,
+    [data-testid="stSidebar"] label { color: #c5d2e5; }
+    h1, h2, h3, h4 { color: #f1f5fc !important; letter-spacing: -.025em; }
+    p, label, [data-testid="stCaptionContainer"] { color: #c1cde0; }
+    [data-testid="stTabs"] [role="tablist"] {
+        gap: .45rem; border-bottom: 1px solid var(--admin-line);
+    }
+    [data-testid="stTabs"] button[role="tab"] {
+        border-radius: 10px 10px 0 0; padding: .65rem 1rem;
+        color: #aabbd2; font-weight: 650;
+    }
+    [data-testid="stTabs"] button[aria-selected="true"] {
+        color: #8fc0ff; background: #172944;
+        border-bottom: 3px solid var(--admin-blue);
+    }
+    .stButton > button, .stDownloadButton > button {
+        border-radius: 10px; border: 1px solid #3988ff;
+        background: linear-gradient(135deg, #347fe8, #245fc1);
+        color: white; font-weight: 650; min-height: 2.65rem;
+        box-shadow: 0 4px 14px rgba(40, 112, 220, .2);
+    }
+    .stButton > button:hover, .stDownloadButton > button:hover {
+        border-color: #67a5ff; background: #286dcc; color: white;
+    }
+    [data-testid="stTextInput"] input, [data-testid="stTextArea"] textarea,
+    [data-testid="stSelectbox"] div[data-baseweb="select"] > div,
+    [data-testid="stNumberInput"] input {
+        color: #edf4ff; border-radius: 9px; border-color: #344760;
+        background: #142238;
+    }
+    [data-testid="stTextInput"] input::placeholder,
+    [data-testid="stTextArea"] textarea::placeholder { color: #8295ae; }
+    [data-testid="stExpander"] {
+        border: 1px solid var(--admin-line); border-radius: 12px;
+        background: rgba(17, 28, 46, .82);
+    }
+    [data-testid="stMetric"] {
+        background: linear-gradient(145deg, #14243a, #101c2e);
+        border: 1px solid var(--admin-line); border-radius: 12px; padding: 14px;
+    }
+    [data-testid="stMetricLabel"] { color: #a9bbd3 !important; }
+    [data-testid="stMetricValue"] { color: #f3f7ff !important; }
+    [data-testid="stDataFrame"] { border: 1px solid var(--admin-line); border-radius: 12px; overflow: hidden; }
+    [data-testid="stAlert"] { border-radius: 12px; }
+    hr { border-color: var(--admin-line); }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+
 
 @st.cache_resource
 def setup_db():
