@@ -334,11 +334,15 @@ elif page == "Seller Management":
         if seller_dates:
             chosen_day = st.selectbox("Select submission date", seller_dates, key=f"seller_day_{sel['tenant_id']}")
             day_accounts = db.get_accounts(tenant_id=sel["tenant_id"], submit_date=chosen_day, include_archived=True, admin_view=True)
-            day_total = len(day_accounts)
-            day_good = sum(1 for x in day_accounts if x["status"] == "good")
-            day_returned = sum(1 for x in day_accounts if x["status"] == "returned")
-            day_pending = sum(1 for x in day_accounts if x["status"] == "pending")
-            day_duplicates = sum(1 for x in day_accounts if x["status"] == "duplicate")
+            archive_summary = next(
+                (row for row in db.get_daily_archive(chosen_day) if row["tenant_id"] == sel["tenant_id"]),
+                None
+            )
+            day_total = int(archive_summary["total_count"]) if archive_summary else len(day_accounts)
+            day_good = int(archive_summary["good_count"]) if archive_summary else sum(1 for x in day_accounts if x["status"] == "good")
+            day_returned = int(archive_summary["bad_count"]) if archive_summary else sum(1 for x in day_accounts if x["status"] == "returned")
+            day_pending = int(archive_summary["pending_count"]) if archive_summary else sum(1 for x in day_accounts if x["status"] == "pending")
+            day_duplicates = int(archive_summary["duplicate_count"]) if archive_summary else sum(1 for x in day_accounts if x["status"] == "duplicate")
             d1,d2,d3,d4,d5 = st.columns(5)
             d1.metric("Total", day_total)
             d2.metric("Good", day_good)
