@@ -25,7 +25,6 @@ h2{font-size:1.45rem!important;font-weight:750!important}
 h3{font-size:1.1rem!important;font-weight:700!important}
 p,label,[data-testid="stCaptionContainer"]{color:#b5c4d9}
 .block-container{padding-left:2.2rem;padding-right:2.2rem}
-[data-testid="stTabs"]{display:none}
 [data-testid="stMetric"]{background:linear-gradient(145deg,#16263d,#111c2e);border:1px solid #26364d;border-radius:16px;padding:18px 20px;box-shadow:0 7px 20px rgba(0,0,0,.12)}
 [data-testid="stMetricLabel"]{color:#9aabc2!important;font-weight:600}
 [data-testid="stMetricValue"]{color:#f3f7ff!important;font-weight:800}
@@ -115,10 +114,12 @@ if not st.session_state.admin_user:
     st.stop()
 
 # ---------- ADMIN WORKSPACE ----------
+if "admin_nav_jump" in st.session_state:
+    st.session_state["admin_nav"] = st.session_state.pop("admin_nav_jump")
 with st.sidebar:
     brand()
     st.markdown('<div class="eyebrow">MANAGEMENT</div>', unsafe_allow_html=True)
-    page = st.radio("Admin navigation", ["Overview","Bulk Dispatch","Seller Management","Database History"], label_visibility="collapsed")
+    page = st.radio("Admin navigation", ["Overview","Bulk Dispatch","Seller Management","Database History"], key="admin_nav", label_visibility="collapsed")
     st.markdown("---")
     st.markdown("**🛡️ Master Admin**")
     st.caption("Administrator access")
