@@ -2,10 +2,13 @@ import os
 import hashlib
 import secrets
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from typing import List, Dict, Optional, Tuple
 
 import psycopg2
 from psycopg2.extras import RealDictCursor
+PKT = ZoneInfo("Asia/Karachi")
+
 import streamlit as st
 
 
@@ -154,6 +157,7 @@ def init_db():
 
     # Cross-date duplicate detection is private to administrators.
     cur.execute("ALTER TABLE accounts ADD COLUMN IF NOT EXISTS duplicate_of_account_id INTEGER")
+    cur.execute("ALTER TABLE accounts ADD COLUMN IF NOT EXISTS archived_at TEXT DEFAULT ''")
     cur.execute("""
         CREATE TABLE IF NOT EXISTS duplicate_events (
             id BIGSERIAL PRIMARY KEY,
@@ -177,7 +181,7 @@ def init_db():
     cur.execute("CREATE INDEX IF NOT EXISTS idx_duplicate_events_tenant_date ON duplicate_events (tenant_id, submit_date, id DESC)")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_duplicate_events_reviewed ON duplicate_events (reviewed_at, id DESC)")
 
-    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now = datetime.now(PKT).strftime("%Y-%m-%d %H:%M:%S")
 
     # Seed Admin
     cur.execute("SELECT id FROM users WHERE email = %s", ("admin@sellerhub.pro",))
@@ -203,7 +207,7 @@ def init_db():
 # ---------- PERSISTENT LOGIN SESSIONS ----------
 def create_session_token(tenant_id: str) -> str:
     token = secrets.token_urlsafe(24)
-    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now = datetime.now(PKT).strftime("%Y-%m-%d %H:%M:%S")
     conn = get_conn()
     cur = conn.cursor()
     cur.execute(
@@ -265,7 +269,7 @@ def register_seller(name: str, email: str, password: str, whatsapp: str = "") ->
     try:
         email = clean_email
         tenant_id = "TENANT-SLR-" + secrets.token_hex(6).upper()
-        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now = datetime.now(PKT).strftime("%Y-%m-%d %H:%M:%S")
         cur.execute("""
             INSERT INTO users (tenant_id, name, email, password_hash, role, custom_rate, whatsapp, created_at)
             VALUES (%s, %s, %s, %s, 'seller', 100.0, %s, %s)
@@ -374,7 +378,7 @@ def delete_records_by_date(target_date: str):
 # ---------- ACCOUNTS & REPORTS ----------
 def add_accounts(tenant_id: str, parsed_lines: List[Tuple[str, str]], submit_date: Optional[str] = None) -> Tuple[int, int]:
     """Save every new submission; repeat emails are retained but privately flagged for admins."""
-    now_dt = datetime.now()
+    now_dt = datetime.now(PKT)
     s_date = submit_date or now_dt.strftime("%Y-%m-%d")
     s_day = datetime.strptime(s_date, "%Y-%m-%d").strftime("%A")
     batch_id = f"B-{s_date.replace('-', '')}-{secrets.token_hex(2).upper()}"
@@ -486,7 +490,7 @@ def get_accounts(tenant_id: Optional[str] = None, submit_date: Optional[str] = N
         q += " AND a.submit_date = %s"
         params.append(submit_date)
     if not include_archived:
-        q += " AND a.status != 'archived'"
+        q += " AND COALESCE(a.archived_at, '') = '' AND a.status != 'archived'"
     q += " ORDER BY a.submit_date DESC, a.id DESC"
     cur.execute(q, params)
     rows = cur.fetchall()
@@ -510,7 +514,7 @@ def dispatch_bulk_report(bad_email_reasons: Dict[str, str], default_reason: str,
         for k, v in bad_email_reasons.items() if k.strip()
     }
     day_name = datetime.strptime(target_date, "%Y-%m-%d").strftime("%A")
-    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now = datetime.now(PKT).strftime("%Y-%m-%d %H:%M:%S")
     conn = get_conn()
     cur = conn.cursor()
     results = []
@@ -725,7 +729,7 @@ def create_payout_request(tenant_id: str) -> Tuple[bool, str]:
             return False, "Abhi koi unpaid balance available nahi hai."
         report_ids = [int(r["id"]) for r in rows]
         amount = round(sum(float(r["payout_amount"]) for r in rows), 2)
-        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now = datetime.now(PKT).strftime("%Y-%m-%d %H:%M:%S")
         cur.execute("""
             INSERT INTO payout_requests (tenant_id, amount, report_ids, status, created_at)
             VALUES (%s, %s, %s, 'pending', %s) RETURNING id
@@ -757,7 +761,7 @@ def update_payout_request(request_id: int, action: str, admin_note: str = "") ->
         if not req:
             conn.rollback()
             return False, "Payout request nahi mili."
-        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now = datetime.now(PKT).strftime("%Y-%m-%d %H:%M:%S")
         if action == "verify":
             if req["status"] != "pending":
                 conn.rollback()
@@ -792,16 +796,23 @@ def update_payout_request(request_id: int, action: str, admin_note: str = "") ->
 
 
 def archive_seller_day(tenant_id: str, target_date: str):
+    """Hide a completed day from the seller's active list without changing its audit statuses."""
     conn = get_conn()
     cur = conn.cursor()
-    cur.execute("""
-        UPDATE accounts SET status = 'archived'
-        WHERE tenant_id = %s AND submit_date = %s
-    """, (tenant_id, target_date))
-    conn.commit()
-    cur.close()
-    conn.close()
-    st.cache_data.clear()
+    try:
+        now = datetime.now(PKT).strftime("%Y-%m-%d %H:%M:%S")
+        cur.execute("""
+            UPDATE accounts SET archived_at = %s
+            WHERE tenant_id = %s AND submit_date = %s AND COALESCE(archived_at, '') = ''
+        """, (now, tenant_id, target_date))
+        conn.commit()
+        st.cache_data.clear()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
 
 # ---------- SELLER ↔ ADMIN CHAT ----------
 def get_seller_chat_messages(tenant_id: str) -> List[Dict]:
@@ -840,7 +851,7 @@ def send_seller_chat_message(
         if sender_role == "seller" and sender_tenant_id != tenant_id:
             conn.rollback()
             return False, "Seller sirf apni chat mein message bhej sakta hai."
-        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now = datetime.now(PKT).strftime("%Y-%m-%d %H:%M:%S")
         cur.execute("""
             INSERT INTO seller_chat_messages
                 (tenant_id, sender_tenant_id, sender_role, sender_name, message, created_at)
@@ -875,7 +886,7 @@ def create_admin_account(name: str, email: str, password: str) -> Tuple[bool, st
         return False, "Name, email aur password required hain."
     if len(password) < 8:
         return False, "Admin password kam az kam 8 characters ka hona chahiye."
-    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now = datetime.now(PKT).strftime("%Y-%m-%d %H:%M:%S")
     tenant_id = "TENANT-ADM-" + secrets.token_hex(8).upper()
     conn = get_conn()
     cur = conn.cursor()
@@ -916,7 +927,7 @@ def send_admin_report(
         if not sender or not recipient:
             conn.rollback()
             return False, "Sirf admin accounts ke darmiyan reports share ho sakti hain."
-        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now = datetime.now(PKT).strftime("%Y-%m-%d %H:%M:%S")
         cur.execute("""
             INSERT INTO admin_reports (
                 sender_tenant_id, recipient_tenant_id, title, message,
@@ -958,7 +969,7 @@ def mark_admin_report_read(report_id: int, recipient_tenant_id: str) -> bool:
     conn = get_conn()
     cur = conn.cursor()
     try:
-        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now = datetime.now(PKT).strftime("%Y-%m-%d %H:%M:%S")
         cur.execute("""
             UPDATE admin_reports SET read_at = %s
             WHERE id = %s AND recipient_tenant_id = %s AND read_at = ''
@@ -1006,7 +1017,7 @@ def mark_duplicate_event_reviewed(event_id: int) -> bool:
     conn = get_conn()
     cur = conn.cursor()
     try:
-        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now = datetime.now(PKT).strftime("%Y-%m-%d %H:%M:%S")
         cur.execute("""
             UPDATE duplicate_events SET reviewed_at = %s
             WHERE id = %s AND COALESCE(reviewed_at, '') = ''
