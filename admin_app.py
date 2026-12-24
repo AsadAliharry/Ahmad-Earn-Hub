@@ -283,7 +283,7 @@ elif page == "Bulk Dispatch":
                     continue
                 email_addr = match.group(0).lower()
                 reason = line[match.end():].strip()
-                reason = re.sub(r"^[\\s:|,;—–]+", "", reason).strip()
+                reason = re.sub(r"^[\s:|,;—–]+", "", reason).strip()
                 if not reason:
                     parse_errors.append(f"Line {line_no}: {email_addr} ke aage Bad reason zaroor likhein.")
                     continue
