@@ -296,8 +296,8 @@ elif page == "Seller Management":
             for dup in seller_duplicates:
                 with st.container(border=True):
                     st.error(f'Duplicate submitted: {dup["email"]} · {dup["submit_date"]}')
-                    st.write(f'Previous submission: {dup["previous_submit_date"]} · Seller: {dup["previous_seller_name"]} · Previous status: {dup["previous_status"]}')
-                    st.write(f'Previous report: {("#" + str(dup["previous_report_id"])) if dup.get("previous_report_id") else "Not dispatched"} · Good: {dup["previous_good_count"]} · Bad: {dup["previous_bad_count"]} · Previous payout: PKR {float(dup["previous_payout"]):,.2f} ({dup["previous_payout_status"]})')
+                    st.write(f'Previous submission: {dup["previous_submit_date"]} · Seller: {dup["previous_seller_name"]} · Previous status: {dup["latest_previous_status"]}')
+                    st.write(f'Previous report: {("#" + str(dup["latest_previous_report_id"])) if dup.get("latest_previous_report_id") else "Not dispatched"} · Good: {dup["latest_previous_good_count"]} · Bad: {dup["latest_previous_bad_count"]} · Previous payout: PKR {float(dup["latest_previous_payout"]):,.2f} ({dup["latest_previous_payout_status"]})')
                     if not dup.get("reviewed_at"):
                         if st.button("Mark duplicate alert reviewed", key=f'dup_review_{dup["id"]}'):
                             db.mark_duplicate_event_reviewed(dup["id"])
