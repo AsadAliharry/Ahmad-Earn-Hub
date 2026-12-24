@@ -1,4 +1,5 @@
 import re
+from urllib.parse import quote
 import streamlit as st
 import pandas as pd
 from datetime import datetime
@@ -155,9 +156,13 @@ with st.sidebar:
 
 sellers = db.get_all_sellers()
 dates = db.get_available_dates()
-all_accounts = db.get_accounts(include_archived=True)
+all_accounts = db.get_accounts(include_archived=True, admin_view=True)
 all_reports = db.get_reports()
 today_str = datetime.now().strftime("%Y-%m-%d")
+today_accounts = db.get_accounts(submit_date=today_str, include_archived=True, admin_view=True)
+unreviewed_duplicates = db.get_duplicate_events(unreviewed_only=True)
+if unreviewed_duplicates:
+    st.warning(f"⚠️ {len(unreviewed_duplicates)} confidential duplicate-account alert(s) need admin review. Sellers are not shown these alerts.")
 
 st.markdown('<div class="eyebrow">ADMIN PORTAL / CONTROL CENTER</div>', unsafe_allow_html=True)
 head_l,head_r = st.columns([3,1])
@@ -169,10 +174,10 @@ with head_r:
 
 if page == "Overview":
     st.markdown('<div class="hero"><h2>Operations overview</h2><p>Your control room for seller activity, account submissions and report dispatch.</p></div>',unsafe_allow_html=True)
-    total = len(all_accounts)
-    pending = sum(1 for a in all_accounts if a["status"] == "pending")
-    good = sum(1 for a in all_accounts if a["status"] == "good")
-    returned = sum(1 for a in all_accounts if a["status"] == "returned")
+    total = len(today_accounts)
+    pending = sum(1 for a in today_accounts if a["status"] == "pending")
+    good = sum(1 for a in today_accounts if a["status"] == "good")
+    returned = sum(1 for a in today_accounts if a["status"] == "returned")
     m1,m2,m3,m4 = st.columns(4)
     m1.metric("Registered sellers",len(sellers))
     m2.metric("Total accounts",total)
@@ -182,14 +187,14 @@ if page == "Overview":
     with c1:
         st.markdown('<div class="panel"><div class="eyebrow">LATEST SUBMISSIONS</div><h3>Account activity</h3>',unsafe_allow_html=True)
         if all_accounts:
-            df = pd.DataFrame(all_accounts)[["submit_date","seller_name","email","status"]].head(8)
+            df = pd.DataFrame(today_accounts)[["submit_date","seller_name","email","status"]].head(8)
             st.dataframe(df,use_container_width=True,hide_index=True)
         else: st.info("Abhi koi seller accounts upload nahi kiye.")
         st.markdown("</div>",unsafe_allow_html=True)
     with c2:
         st.markdown('<div class="panel"><div class="eyebrow">SELLER NETWORK</div><h3>Seller snapshot</h3>',unsafe_allow_html=True)
         if sellers:
-            st.dataframe(pd.DataFrame(sellers)[["name","email","custom_rate"]],use_container_width=True,hide_index=True)
+            st.dataframe(pd.DataFrame(sellers)[["name","email","whatsapp","custom_rate"]],use_container_width=True,hide_index=True)
         else: st.info("Abhi koi seller registered nahi hai.")
         st.markdown("</div>",unsafe_allow_html=True)
     st.markdown("### Quick actions")
@@ -234,6 +239,14 @@ elif page == "Bulk Dispatch":
                 skipped = len(results) - created
                 st.success(f"{created} new seller reports create hui hain. {skipped} existing reports duplicate hone se safely skip ki gayi.")
                 st.dataframe(pd.DataFrame(results),use_container_width=True,hide_index=True)
+                st.markdown("### Seller WhatsApp report links")
+                for item in results:
+                    phone = "".join(ch for ch in str(item.get("whatsapp") or "") if ch.isdigit())
+                    if phone and not item.get("already_dispatched"):
+                        msg = f'Ahmad Earn Hub report for {target_date}: Total {item["total"]}, Good {item["good"]}, Bad {item["bad"]}, Payment PKR {item["payout"]:,.2f}. Please open your Seller Reports for full details.'
+                        st.markdown(f'- **{item["seller"]}** · [Open WhatsApp report](https://wa.me/{phone}?text={quote(msg)})')
+                    elif not phone:
+                        st.caption(f'{item["seller"]}: WhatsApp number missing.')
             else: st.warning("Is date par koi active seller accounts nahi mile.")
     st.markdown("</div>",unsafe_allow_html=True)
 
@@ -249,6 +262,8 @@ elif page == "Seller Management":
         c1.metric("Custom rate (PKR)",sel["custom_rate"])
         c2.metric("Payout method",sel["payout_method"] or "Not set")
         c3.metric("Account / IBAN",sel["payout_account"] or "Not set")
+        seller_phone = "".join(ch for ch in str(sel.get("whatsapp") or "") if ch.isdigit())
+        st.markdown(f'**WhatsApp:** {sel.get("whatsapp") or "Not provided"}' + (f' · [Contact seller](https://wa.me/{seller_phone})' if seller_phone else ""))
         col_r,col_d = st.columns([1.5,1])
         with col_r:
             st.markdown("### Update seller rate")
@@ -264,11 +279,28 @@ elif page == "Seller Management":
                 db.delete_seller_completely(sel["tenant_id"])
                 st.success(f'{sel["name"]} ka account aur sara data delete ho gaya!')
                 st.rerun()
+        st.markdown("### Confidential duplicate alerts")
+        seller_duplicates = db.get_duplicate_events(tenant_id=sel["tenant_id"])
+        if seller_duplicates:
+            for dup in seller_duplicates:
+                with st.container(border=True):
+                    st.error(f'Duplicate submitted: {dup["email"]} · {dup["submit_date"]}')
+                    st.write(f'Previous submission: {dup["previous_submit_date"]} · Seller: {dup["previous_seller_name"]} · Previous status: {dup["previous_status"]}')
+                    st.write(f'Previous report: {("#" + str(dup["previous_report_id"])) if dup.get("previous_report_id") else "Not dispatched"} · Good: {dup["previous_good_count"]} · Bad: {dup["previous_bad_count"]} · Previous payout: PKR {float(dup["previous_payout"]):,.2f} ({dup["previous_payout_status"]})')
+                    if not dup.get("reviewed_at"):
+                        if st.button("Mark duplicate alert reviewed", key=f'dup_review_{dup["id"]}'):
+                            db.mark_duplicate_event_reviewed(dup["id"])
+                            st.rerun()
+                    else:
+                        st.caption(f'Reviewed: {dup["reviewed_at"]}')
+        else:
+            st.success("Is seller ke liye koi cross-date duplicate submission detect nahi hui.")
+
         st.markdown("### Daily seller performance")
-        seller_dates = sorted({x["submit_date"] for x in db.get_accounts(tenant_id=sel["tenant_id"],include_archived=True)}, reverse=True)
+        seller_dates = sorted({x["submit_date"] for x in db.get_accounts(tenant_id=sel["tenant_id"],include_archived=True,admin_view=True)}, reverse=True)
         if seller_dates:
             chosen_day = st.selectbox("Select submission date", seller_dates, key=f"seller_day_{sel['tenant_id']}")
-            day_accounts = db.get_accounts(tenant_id=sel["tenant_id"], submit_date=chosen_day, include_archived=True)
+            day_accounts = db.get_accounts(tenant_id=sel["tenant_id"], submit_date=chosen_day, include_archived=True, admin_view=True)
             day_total = len(day_accounts)
             day_good = sum(1 for x in day_accounts if x["status"] == "good")
             day_returned = sum(1 for x in day_accounts if x["status"] == "returned")
@@ -319,6 +351,20 @@ elif page == "Payout Requests":
                 c3.metric("Requested at", req["created_at"])
                 st.write(f'**Payout method:** {req.get("payout_method") or "Not set"}')
                 st.write(f'**Account / Wallet:** {req.get("payout_account") or "Not set"}')
+                seller_record = next((x for x in sellers if x["tenant_id"] == req["tenant_id"]), {})
+                req_phone = "".join(ch for ch in str(seller_record.get("whatsapp") or "") if ch.isdigit())
+                st.write(f'**Seller WhatsApp:** {seller_record.get("whatsapp") or "Not provided"}')
+                if req_phone:
+                    st.markdown(f'[Contact seller on WhatsApp](https://wa.me/{req_phone})')
+                req_report_ids = set(req.get("report_ids") or [])
+                req_reports = [r for r in db.get_reports(tenant_id=req["tenant_id"]) if r["id"] in req_report_ids]
+                if req_reports:
+                    st.markdown("#### Reports included in this payout request")
+                    st.dataframe(pd.DataFrame(req_reports)[["report_date","total_count","good_count","bad_count","rate_applied","payout_amount","payout_status"]], use_container_width=True, hide_index=True)
+                    for report in req_reports:
+                        if report.get("bad_emails_json"):
+                            with st.expander(f'Bad / returned list · {report["report_date"]}'):
+                                st.code(report["bad_emails_json"], language=None)
                 note = st.text_input("Admin note (optional)", value=req.get("admin_note") or "", key=f'payout_note_{req["id"]}')
                 if req["status"] == "pending":
                     if st.button("Verify request", key=f'verify_payout_{req["id"]}', type="primary"):
@@ -338,6 +384,14 @@ elif page == "Database History":
     st.markdown('<div class="panel">',unsafe_allow_html=True)
     st.subheader("Complete database history")
     f_date = st.selectbox("Filter by date",["ALL"]+dates)
+    st.markdown("### Permanent date-wise seller archive")
+    archive_rows = db.get_daily_archive(f_date)
+    if archive_rows:
+        archive_df = pd.DataFrame(archive_rows)
+        st.dataframe(archive_df[["submit_date","seller_name","total_count","good_count","bad_count","duplicate_count","pending_count","payout_amount","payout_status"]], use_container_width=True, hide_index=True)
+        st.download_button("Download date-wise archive CSV", data=archive_df.to_csv(index=False), file_name=f"daily_archive_{f_date}.csv", mime="text/csv")
+    else:
+        st.info("Selected date ke liye archive records nahi mile.")
     all_accs = db.get_accounts(submit_date=f_date,include_archived=True)
     if all_accs:
         df_all = pd.DataFrame(all_accs)[["submit_date","submit_day","seller_name","email","status","defect_reason"]]
@@ -395,8 +449,44 @@ elif page == "Seller Chat":
                 st.rerun()
 
 elif page == "Admin Reports":
-    st.markdown('<div class="hero"><h2>Private admin reports</h2><p>Send internal reports and files to another admin. This section is never visible to sellers.</p></div>', unsafe_allow_html=True)
+    st.markdown('<div class="hero"><h2>Private admin reports & Giving Report</h2><p>Share internal information and bad-account-only reports with another administrator. Sellers cannot access this area.</p></div>', unsafe_allow_html=True)
     admins = db.get_admins()
+    st.markdown("### Giving Report · Bad accounts only")
+    giving_dates = db.get_available_dates()
+    if giving_dates:
+        giving_date = st.selectbox("Submission date for Giving Report", giving_dates, key="giving_report_date")
+        giving_seller_options = {"All sellers": None}
+        giving_seller_options.update({f'{x["name"]} ({x["tenant_id"]})': x["tenant_id"] for x in sellers})
+        giving_seller_label = st.selectbox("Seller filter", list(giving_seller_options.keys()), key="giving_report_seller")
+        bad_rows = db.get_bad_accounts_for_giving_report(giving_date, giving_seller_options[giving_seller_label])
+        if bad_rows:
+            bad_text = "\n".join(f'{x["email"]} | {x["seller_name"]} | {x["status"]} | {x["defect_reason"] or "Duplicate / excluded"}' for x in bad_rows)
+            st.caption(f'{len(bad_rows)} bad/duplicate accounts selected. Good accounts are not included.')
+            st.code(bad_text, language=None)
+            giving_admins = db.get_admins()
+            giving_recipients = [x for x in giving_admins if x["tenant_id"] != st.session_state.admin_user["tenant_id"]]
+            if giving_recipients:
+                giving_admin_map = {f'{x["name"]} ({x["email"]})': x for x in giving_recipients}
+                with st.form("giving_report_form"):
+                    giving_recipient_label = st.selectbox("Send Giving Report to admin", list(giving_admin_map.keys()))
+                    friend_whatsapp = st.text_input("Friend's WhatsApp number (optional, country code)")
+                    giving_message = st.text_area("Message", value=f"Bad accounts report for {giving_date}. Total bad/duplicate: {len(bad_rows)}.")
+                    send_giving = st.form_submit_button("Send Giving Report")
+                if send_giving:
+                    recipient = giving_admin_map[giving_recipient_label]
+                    payload = bad_text.encode("utf-8")
+                    ok, msg = db.send_admin_report(st.session_state.admin_user["tenant_id"], recipient["tenant_id"], f"Giving Report - {giving_date}", giving_message, f"giving_report_{giving_date}.txt", payload)
+                    st.success(msg) if ok else st.error(msg)
+                    wa_digits = "".join(ch for ch in friend_whatsapp if ch.isdigit())
+                    if ok and wa_digits:
+                        wa_message = f"Giving Report for {giving_date}: {len(bad_rows)} bad/duplicate accounts. Internal report is also available in Ahmad Earn Hub Admin Reports."
+                        st.markdown(f'[Send WhatsApp notification](https://wa.me/{wa_digits}?text={quote(wa_message)})')
+            else:
+                st.info("Giving Report bhejne ke liye pehle doosra admin account create karein.")
+        else:
+            st.success("Is date/filter ke liye koi bad account nahi. Giving Report empty hai.")
+    else:
+        st.info("Abhi koi submission date available nahi.")
     st.markdown("### Admin accounts")
     with st.expander("Create another admin login"):
         with st.form("create_admin_account_form"):
