@@ -696,6 +696,196 @@ def dispatch_bulk_report(bad_email_reasons: Dict[str, str], default_reason: str,
         conn.close()
 
 
+def get_date_verification_summary(target_date: str) -> Dict:
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("""
+        SELECT COUNT(*) AS total_count,
+               COUNT(DISTINCT tenant_id) AS seller_count,
+               COUNT(*) FILTER (WHERE status = 'pending' OR status = 'archived') AS pending_count,
+               COUNT(*) FILTER (WHERE status = 'good') AS good_count,
+               COUNT(*) FILTER (WHERE status = 'returned') AS bad_count,
+               COUNT(*) FILTER (WHERE status = 'duplicate') AS duplicate_count
+        FROM accounts
+        WHERE submit_date = %s
+    """, (target_date,))
+    row = cur.fetchone() or {}
+    cur.close()
+    conn.close()
+    return {key: int(row.get(key) or 0) for key in (
+        "total_count", "seller_count", "pending_count",
+        "good_count", "bad_count", "duplicate_count"
+    )}
+
+
+def update_account_verification(
+    target_date: str,
+    good_emails: List[str],
+    bad_email_reasons: Dict[str, str]
+) -> Dict:
+    """Save partial verification only; unlisted accounts remain pending and no reports are created."""
+    good_set = {email.strip().lower() for email in (good_emails or []) if email and email.strip()}
+    bad_map = {
+        email.strip().lower(): (reason.strip() if reason and reason.strip() else "Returned / Bad")
+        for email, reason in (bad_email_reasons or {}).items() if email and email.strip()
+    }
+    good_set -= set(bad_map)
+    conn = get_conn()
+    cur = conn.cursor()
+    good_updated = 0
+    bad_updated = 0
+    try:
+        # Same date lock is also used by final dispatch; progress cannot race with report creation.
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (target_date,))
+        for email in good_set:
+            cur.execute("""
+                UPDATE accounts AS a
+                SET status = 'good', defect_reason = ''
+                WHERE a.submit_date = %s AND a.email = %s
+                  AND a.status NOT IN ('duplicate', 'archived')
+                  AND NOT EXISTS (
+                      SELECT 1 FROM reports r
+                      WHERE r.tenant_id = a.tenant_id AND r.report_date = a.submit_date
+                  )
+            """, (target_date, email))
+            good_updated += cur.rowcount
+        for email, reason in bad_map.items():
+            cur.execute("""
+                UPDATE accounts AS a
+                SET status = 'returned', defect_reason = %s
+                WHERE a.submit_date = %s AND a.email = %s
+                  AND a.status NOT IN ('duplicate', 'archived')
+                  AND NOT EXISTS (
+                      SELECT 1 FROM reports r
+                      WHERE r.tenant_id = a.tenant_id AND r.report_date = a.submit_date
+                  )
+            """, (reason, target_date, email))
+            bad_updated += cur.rowcount
+        conn.commit()
+        st.cache_data.clear()
+        return {
+            "good_updated": good_updated,
+            "bad_updated": bad_updated,
+            "unmatched_emails": max(0, len(good_set) + len(bad_map) - good_updated - bad_updated)
+        }
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
+def dispatch_verified_reports(target_date: str) -> Tuple[bool, str, List[Dict]]:
+    """Finalize all sellers for a date only after every non-duplicate account is checked."""
+    day_name = datetime.strptime(target_date, "%Y-%m-%d").strftime("%A")
+    now = datetime.now(PKT).strftime("%Y-%m-%d %H:%M:%S")
+    conn = get_conn()
+    cur = conn.cursor()
+    results = []
+    try:
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (target_date,))
+        cur.execute("""
+            SELECT DISTINCT a.tenant_id, u.name, u.custom_rate, u.whatsapp
+            FROM accounts a
+            JOIN users u ON u.tenant_id = a.tenant_id
+            WHERE a.submit_date = %s
+            ORDER BY u.name
+        """, (target_date,))
+        sellers_in_date = cur.fetchall()
+        if not sellers_in_date:
+            conn.rollback()
+            return False, "Is date par koi seller account submission nahi mili.", []
+
+        seller_work = []
+        for seller in sellers_in_date:
+            tid = seller["tenant_id"]
+            cur.execute("""
+                SELECT id, payout_amount, good_count, bad_count, total_count
+                FROM reports
+                WHERE tenant_id = %s AND report_date = %s
+                ORDER BY id DESC LIMIT 1
+            """, (tid, target_date))
+            existing = cur.fetchone()
+            if existing:
+                results.append({
+                    "seller": seller["name"], "tenant_id": tid,
+                    "total": existing["total_count"], "good": existing["good_count"],
+                    "bad": existing["bad_count"], "payout": float(existing["payout_amount"]),
+                    "status": "already_dispatched", "already_dispatched": True,
+                    "message": f'Report #{existing["id"]} pehle se maujood hai; dobara create nahi hui.'
+                })
+                continue
+
+            cur.execute("""
+                SELECT id, email, status, defect_reason
+                FROM accounts
+                WHERE tenant_id = %s AND submit_date = %s
+                ORDER BY id FOR UPDATE
+            """, (tid, target_date))
+            account_rows = cur.fetchall()
+            pending_rows = [a for a in account_rows if a["status"] in ("pending", "archived")]
+            if pending_rows:
+                conn.rollback()
+                return (
+                    False,
+                    f'{seller["name"]} ke {len(pending_rows)} accounts abhi verify nahi hue. Pehle progress save karein; final reports abhi dispatch nahi hongi.',
+                    []
+                )
+            seller_work.append((seller, account_rows))
+
+        for seller, account_rows in seller_work:
+            tid = seller["tenant_id"]
+            good_count = sum(1 for a in account_rows if a["status"] == "good")
+            returned_rows = [a for a in account_rows if a["status"] == "returned"]
+            duplicate_rows = [a for a in account_rows if a["status"] == "duplicate"]
+            bad_count = len(returned_rows) + len(duplicate_rows)
+            total_count = len(account_rows)
+            rate = float(seller["custom_rate"])
+            payout = round(good_count * rate, 2)
+            report_status = "has_defects" if bad_count else "all_good"
+            bad_lines = [
+                f'{a["email"]} — {a["defect_reason"] or "Returned / Bad"}'
+                for a in returned_rows
+            ]
+            if bad_count == 0:
+                message = f"All Good! ({target_date} - {day_name}) aapke tamam {total_count} accounts clear hain. Admin se report/payment le lein."
+            else:
+                message = f"Report ({target_date} - {day_name}): Total {total_count} | Good: {good_count} | Returned/Bad: {bad_count}."
+            cur.execute("""
+                INSERT INTO reports (
+                    tenant_id, report_date, report_day, total_count, good_count,
+                    bad_count, rate_applied, payout_amount, status, message,
+                    bad_emails_json, created_at
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id
+            """, (
+                tid, target_date, day_name, total_count, good_count, bad_count,
+                rate, payout, report_status, message, "\n".join(bad_lines), now
+            ))
+            report_id = cur.fetchone()["id"]
+            results.append({
+                "seller": seller["name"], "tenant_id": tid,
+                "total": total_count, "good": good_count, "bad": bad_count,
+                "payout": payout, "status": report_status,
+                "already_dispatched": False, "report_id": report_id,
+                "whatsapp": seller["whatsapp"], "message": message
+            })
+
+        conn.commit()
+        st.cache_data.clear()
+        created = sum(1 for item in results if not item.get("already_dispatched"))
+        skipped = len(results) - created
+        return True, f"{created} seller reports create hui hain; {skipped} existing reports safely skip hui.", results
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
 @st.cache_data(ttl=15, show_spinner=False)
 def get_reports(tenant_id: Optional[str] = None, report_date: Optional[str] = None) -> List[Dict]:
     conn = get_conn()
