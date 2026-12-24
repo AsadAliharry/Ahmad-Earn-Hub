@@ -152,6 +152,31 @@ def init_db():
     """)
     cur.execute("CREATE INDEX IF NOT EXISTS idx_admin_reports_recipient ON admin_reports (recipient_tenant_id, id DESC)")
 
+    # Cross-date duplicate detection is private to administrators.
+    cur.execute("ALTER TABLE accounts ADD COLUMN IF NOT EXISTS duplicate_of_account_id INTEGER")
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS duplicate_events (
+            id BIGSERIAL PRIMARY KEY,
+            account_id INTEGER NOT NULL,
+            tenant_id TEXT NOT NULL,
+            email TEXT NOT NULL,
+            submit_date TEXT NOT NULL,
+            previous_account_id INTEGER NOT NULL,
+            previous_tenant_id TEXT NOT NULL,
+            previous_submit_date TEXT NOT NULL,
+            previous_status TEXT NOT NULL,
+            previous_report_id INTEGER,
+            previous_good_count INTEGER NOT NULL DEFAULT 0,
+            previous_bad_count INTEGER NOT NULL DEFAULT 0,
+            previous_payout DOUBLE PRECISION NOT NULL DEFAULT 0,
+            previous_payout_status TEXT DEFAULT 'unpaid',
+            created_at TEXT NOT NULL,
+            reviewed_at TEXT DEFAULT ''
+        )
+    """)
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_duplicate_events_tenant_date ON duplicate_events (tenant_id, submit_date, id DESC)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_duplicate_events_reviewed ON duplicate_events (reviewed_at, id DESC)")
+
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     # Seed Admin
@@ -224,18 +249,27 @@ def delete_session_token(token: str):
 
 # ---------- USERS & AUTH ----------
 def register_seller(name: str, email: str, password: str, whatsapp: str = "") -> Tuple[bool, str]:
+    clean_name = (name or "").strip()
+    clean_email = (email or "").strip().lower()
+    clean_whatsapp = "".join(ch for ch in (whatsapp or "") if ch.isdigit())
+    if not clean_name or not clean_email or not password:
+        return False, "Name, email aur password required hain."
+    if len(password) < 8:
+        return False, "Password kam az kam 8 characters ka hona chahiye."
+    if len(clean_whatsapp) < 10 or len(clean_whatsapp) > 15:
+        return False, "Valid WhatsApp number lazmi hai (country code ke sath, 10–15 digits)."
+    if clean_email == "admin@sellerhub.pro":
+        return False, "Ye email reserved hai."
     conn = get_conn()
     cur = conn.cursor()
     try:
-        email = email.strip().lower()
-        if email == "admin@sellerhub.pro":
-            return False, "Ye email reserved hai."
-        tenant_id = f"TENANT-SLR-{secrets.randbelow(9000) + 1000}"
+        email = clean_email
+        tenant_id = "TENANT-SLR-" + secrets.token_hex(6).upper()
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         cur.execute("""
             INSERT INTO users (tenant_id, name, email, password_hash, role, custom_rate, whatsapp, created_at)
             VALUES (%s, %s, %s, %s, 'seller', 100.0, %s, %s)
-        """, (tenant_id, name.strip(), email, hash_password(password), whatsapp.strip(), now))
+        """, (tenant_id, clean_name, email, hash_password(password), clean_whatsapp, now))
         conn.commit()
         st.cache_data.clear()
         return True, "Account ban gaya! Ab login karein."
@@ -330,6 +364,7 @@ def delete_records_by_date(target_date: str):
 
 # ---------- ACCOUNTS & REPORTS ----------
 def add_accounts(tenant_id: str, parsed_lines: List[Tuple[str, str]], submit_date: Optional[str] = None) -> Tuple[int, int]:
+    """Save every new submission; repeat emails are retained but privately flagged for admins."""
     now_dt = datetime.now()
     s_date = submit_date or now_dt.strftime("%Y-%m-%d")
     s_day = datetime.strptime(s_date, "%Y-%m-%d").strftime("%A")
@@ -340,22 +375,75 @@ def add_accounts(tenant_id: str, parsed_lines: List[Tuple[str, str]], submit_dat
     cur = conn.cursor()
     added = 0
     skipped = 0
-    for em, pw in parsed_lines:
-        em_clean = em.strip().lower()
-        if not em_clean or "@" not in em_clean:
-            continue
-        cur.execute("""
-            INSERT INTO accounts (tenant_id, batch_id, email, password, submit_date, submit_day, status, created_at)
-            VALUES (%s, %s, %s, %s, %s, %s, 'pending', %s)
-            ON CONFLICT (tenant_id, email, submit_date) DO NOTHING
-        """, (tenant_id, batch_id, em_clean, pw.strip(), s_date, s_day, created_at))
-        if cur.rowcount == 1:
+    try:
+        for em, pw in parsed_lines:
+            em_clean = em.strip().lower()
+            if not em_clean or "@" not in em_clean:
+                continue
+            # Same seller + same date is a duplicate upload row, so do not create a second copy.
+            cur.execute("""
+                SELECT id FROM accounts
+                WHERE tenant_id = %s AND email = %s AND submit_date = %s
+                LIMIT 1
+            """, (tenant_id, em_clean, s_date))
+            if cur.fetchone():
+                skipped += 1
+                continue
+
+            # Search the complete history across all sellers and dates before inserting.
+            cur.execute("""
+                SELECT a.id, a.tenant_id, a.submit_date, a.status,
+                       COALESCE(r.id, NULL) AS previous_report_id,
+                       COALESCE(r.good_count, 0) AS previous_good_count,
+                       COALESCE(r.bad_count, 0) AS previous_bad_count,
+                       COALESCE(r.payout_amount, 0) AS previous_payout,
+                       COALESCE(r.payout_status, 'unpaid') AS previous_payout_status
+                FROM accounts a
+                LEFT JOIN reports r
+                  ON r.tenant_id = a.tenant_id AND r.report_date = a.submit_date
+                WHERE a.email = %s
+                ORDER BY a.id DESC
+                LIMIT 1
+            """, (em_clean,))
+            previous = cur.fetchone()
+            initial_status = "duplicate" if previous else "pending"
+            cur.execute("""
+                INSERT INTO accounts
+                    (tenant_id, batch_id, email, password, submit_date, submit_day,
+                     status, duplicate_of_account_id, created_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id
+            """, (
+                tenant_id, batch_id, em_clean, pw.strip(), s_date, s_day,
+                initial_status, previous["id"] if previous else None, created_at
+            ))
+            account_id = cur.fetchone()["id"]
+            if previous:
+                cur.execute("SELECT name FROM users WHERE tenant_id = %s", (previous["tenant_id"],))
+                prev_seller = cur.fetchone()
+                cur.execute("""
+                    INSERT INTO duplicate_events (
+                        account_id, tenant_id, email, submit_date, previous_account_id,
+                        previous_tenant_id, previous_submit_date, previous_status,
+                        previous_report_id, previous_good_count, previous_bad_count,
+                        previous_payout, previous_payout_status, created_at
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                """, (
+                    account_id, tenant_id, em_clean, s_date, previous["id"],
+                    previous["tenant_id"], previous["submit_date"], previous["status"],
+                    previous["previous_report_id"], previous["previous_good_count"],
+                    previous["previous_bad_count"], previous["previous_payout"],
+                    previous["previous_payout_status"], created_at
+                ))
             added += 1
-        else:
-            skipped += 1
-    conn.commit()
-    cur.close()
-    conn.close()
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
     st.cache_data.clear()
     return added, skipped
 
@@ -372,7 +460,7 @@ def get_available_dates() -> List[str]:
 
 
 @st.cache_data(ttl=15, show_spinner=False)
-def get_accounts(tenant_id: Optional[str] = None, submit_date: Optional[str] = None, include_archived: bool = True) -> List[Dict]:
+def get_accounts(tenant_id: Optional[str] = None, submit_date: Optional[str] = None, include_archived: bool = True, admin_view: bool = False) -> List[Dict]:
     conn = get_conn()
     cur = conn.cursor()
     q = """
@@ -395,7 +483,15 @@ def get_accounts(tenant_id: Optional[str] = None, submit_date: Optional[str] = N
     rows = cur.fetchall()
     cur.close()
     conn.close()
-    return [dict(r) for r in rows]
+    result = [dict(r) for r in rows]
+    # Duplicate status and linkage are deliberately concealed in seller-facing views.
+    if not admin_view:
+        for row in result:
+            if row.get("status") == "duplicate":
+                row["status"] = "pending"
+                row["defect_reason"] = ""
+                row.pop("duplicate_of_account_id", None)
+    return result
 
 
 def dispatch_bulk_report(bad_email_reasons: Dict[str, str], default_reason: str, target_date: str) -> List[Dict]:
@@ -446,7 +542,7 @@ def dispatch_bulk_report(bad_email_reasons: Dict[str, str], default_reason: str,
 
             rate = float(seller["custom_rate"])
             cur.execute("""
-                SELECT id, email FROM accounts
+                SELECT id, email, status FROM accounts
                 WHERE tenant_id = %s AND submit_date = %s AND status != 'archived'
                 ORDER BY id FOR UPDATE
             """, (tid, target_date))
@@ -456,7 +552,9 @@ def dispatch_bulk_report(bad_email_reasons: Dict[str, str], default_reason: str,
             bad_updates = []
             for account in account_rows:
                 email_lower = account["email"].lower()
-                if email_lower in bad_map:
+                if account["status"] == "duplicate":
+                    bad_lines.append(f'{account["email"]} — DUPLICATE: excluded from payable good accounts')
+                elif email_lower in bad_map:
                     reason = bad_map[email_lower]
                     bad_lines.append(f'{account["email"]} — {reason}')
                     bad_updates.append((reason, account["id"]))
@@ -476,7 +574,7 @@ def dispatch_bulk_report(bad_email_reasons: Dict[str, str], default_reason: str,
 
             total_count = len(account_rows)
             bad_count = len(bad_lines)
-            good_count = total_count - bad_count
+            good_count = len(good_ids)
             payout = round(good_count * rate, 2)
             report_status = "has_defects" if bad_count else "all_good"
             if bad_count == 0:
@@ -864,3 +962,104 @@ def mark_admin_report_read(report_id: int, recipient_tenant_id: str) -> bool:
         cur.close()
         conn.close()
 
+
+
+# ---------- ADMIN-ONLY DUPLICATE ALERTS & DATE ARCHIVE ----------
+@st.cache_data(ttl=10, show_spinner=False)
+def get_duplicate_events(tenant_id: Optional[str] = None, unreviewed_only: bool = False) -> List[Dict]:
+    conn = get_conn()
+    cur = conn.cursor()
+    query = """
+        SELECT d.*, current_seller.name AS seller_name, current_seller.whatsapp AS seller_whatsapp,
+               previous_seller.name AS previous_seller_name
+        FROM duplicate_events d
+        JOIN users current_seller ON current_seller.tenant_id = d.tenant_id
+        JOIN users previous_seller ON previous_seller.tenant_id = d.previous_tenant_id
+        WHERE 1=1
+    """
+    params = []
+    if tenant_id:
+        query += " AND d.tenant_id = %s"
+        params.append(tenant_id)
+    if unreviewed_only:
+        query += " AND COALESCE(d.reviewed_at, '') = ''"
+    query += " ORDER BY d.id DESC"
+    cur.execute(query, params)
+    rows = cur.fetchall()
+    cur.close()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+def mark_duplicate_event_reviewed(event_id: int) -> bool:
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        cur.execute("""
+            UPDATE duplicate_events SET reviewed_at = %s
+            WHERE id = %s AND COALESCE(reviewed_at, '') = ''
+        """, (now, event_id))
+        changed = cur.rowcount > 0
+        conn.commit()
+        st.cache_data.clear()
+        return changed
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
+@st.cache_data(ttl=10, show_spinner=False)
+def get_daily_archive(target_date: str = "ALL") -> List[Dict]:
+    """Historical seller/date rollup derived from immutable dated account/report rows."""
+    conn = get_conn()
+    cur = conn.cursor()
+    query = """
+        SELECT a.submit_date, a.tenant_id, u.name AS seller_name, u.whatsapp,
+               COUNT(*) AS total_count,
+               COUNT(*) FILTER (WHERE a.status = 'good') AS good_count,
+               COUNT(*) FILTER (WHERE a.status = 'returned') AS bad_count,
+               COUNT(*) FILTER (WHERE a.status = 'duplicate') AS duplicate_count,
+               COUNT(*) FILTER (WHERE a.status = 'pending') AS pending_count,
+               COALESCE(MAX(r.payout_amount), 0) AS payout_amount,
+               COALESCE(MAX(r.payout_status), 'unpaid') AS payout_status,
+               MAX(r.id) AS report_id
+        FROM accounts a
+        JOIN users u ON u.tenant_id = a.tenant_id
+        LEFT JOIN reports r ON r.tenant_id = a.tenant_id AND r.report_date = a.submit_date
+        WHERE 1=1
+    """
+    params = []
+    if target_date and target_date != "ALL":
+        query += " AND a.submit_date = %s"
+        params.append(target_date)
+    query += " GROUP BY a.submit_date, a.tenant_id, u.name, u.whatsapp ORDER BY a.submit_date DESC, u.name"
+    cur.execute(query, params)
+    rows = cur.fetchall()
+    cur.close()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+@st.cache_data(ttl=10, show_spinner=False)
+def get_bad_accounts_for_giving_report(target_date: str, tenant_id: Optional[str] = None) -> List[Dict]:
+    conn = get_conn()
+    cur = conn.cursor()
+    query = """
+        SELECT a.email, a.defect_reason, a.status, a.submit_date, u.name AS seller_name
+        FROM accounts a JOIN users u ON u.tenant_id = a.tenant_id
+        WHERE a.submit_date = %s AND a.status IN ('returned', 'duplicate')
+    """
+    params = [target_date]
+    if tenant_id:
+        query += " AND a.tenant_id = %s"
+        params.append(tenant_id)
+    query += " ORDER BY u.name, a.email"
+    cur.execute(query, params)
+    rows = cur.fetchall()
+    cur.close()
+    conn.close()
+    return [dict(row) for row in rows]
