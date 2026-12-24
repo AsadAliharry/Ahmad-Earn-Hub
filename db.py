@@ -828,7 +828,6 @@ def get_reports(tenant_id: Optional[str] = None, report_date: Optional[str] = No
     return [dict(r) for r in rows]
 
 
-
 @st.cache_data(ttl=15, show_spinner=False)
 def get_payout_requests(tenant_id: Optional[str] = None) -> List[Dict]:
     conn = get_conn()
@@ -981,6 +980,7 @@ def archive_seller_day(tenant_id: str, target_date: str):
     finally:
         cur.close()
         conn.close()
+
 
 # ---------- SELLER ↔ ADMIN CHAT ----------
 def get_seller_chat_messages(tenant_id: str) -> List[Dict]:
@@ -1153,7 +1153,6 @@ def mark_admin_report_read(report_id: int, recipient_tenant_id: str) -> bool:
         conn.close()
 
 
-
 # ---------- ADMIN-ONLY DUPLICATE ALERTS & DATE ARCHIVE ----------
 @st.cache_data(ttl=10, show_spinner=False)
 def get_duplicate_events(tenant_id: Optional[str] = None, unreviewed_only: bool = False) -> List[Dict]:
@@ -1196,8 +1195,18 @@ def get_duplicate_events(tenant_id: Optional[str] = None, unreviewed_only: bool 
     if unreviewed_only:
         query += " AND COALESCE(d.reviewed_at, '') = ''"
     query += " ORDER BY d.id DESC"
-    cur.execute(query, params)
-    rows = cur.fetchall()
+    try:
+        cur.execute(query, params)
+        rows = cur.fetchall()
+    except (psycopg2.errors.UndefinedTable, psycopg2.errors.UndefinedColumn):
+        conn.rollback()
+        cur.close()
+        conn.close()
+        init_db()
+        conn = get_conn()
+        cur = conn.cursor()
+        cur.execute(query, params)
+        rows = cur.fetchall()
     cur.close()
     conn.close()
     return [dict(row) for row in rows]
