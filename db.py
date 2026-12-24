@@ -399,86 +399,127 @@ def get_accounts(tenant_id: Optional[str] = None, submit_date: Optional[str] = N
 
 
 def dispatch_bulk_report(bad_email_reasons: Dict[str, str], default_reason: str, target_date: str) -> List[Dict]:
-    bad_map = {k.strip().lower(): (v.strip() if v and v.strip() else default_reason) for k, v in bad_email_reasons.items() if k.strip()}
+    """Create no more than one report per seller/date, including concurrent clicks."""
+    bad_map = {
+        k.strip().lower(): (v.strip() if v and v.strip() else default_reason)
+        for k, v in bad_email_reasons.items() if k.strip()
+    }
     day_name = datetime.strptime(target_date, "%Y-%m-%d").strftime("%A")
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
     conn = get_conn()
     cur = conn.cursor()
-    cur.execute("""
-        SELECT DISTINCT a.tenant_id, u.name, u.custom_rate, u.whatsapp
-        FROM accounts a
-        JOIN users u ON a.tenant_id = u.tenant_id
-        WHERE a.submit_date = %s AND a.status != 'archived'
-    """, (target_date,))
-    sellers_in_date = cur.fetchall()
-
     results = []
-    for s in sellers_in_date:
-        tid = s["tenant_id"]
-        rate = float(s["custom_rate"])
+    try:
+        # All dispatches for this date serialize across Streamlit workers/instances.
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (target_date,))
         cur.execute("""
-            SELECT id, email FROM accounts
-            WHERE tenant_id = %s AND submit_date = %s AND status != 'archived'
-        """, (tid, target_date))
-        accs = cur.fetchall()
+            SELECT DISTINCT a.tenant_id, u.name, u.custom_rate, u.whatsapp
+            FROM accounts a
+            JOIN users u ON a.tenant_id = u.tenant_id
+            WHERE a.submit_date = %s AND a.status != 'archived'
+            ORDER BY u.name
+        """, (target_date,))
+        sellers_in_date = cur.fetchall()
 
-        matched_bad_lines = []
-        good_ids = []
-        bad_updates = []
-        for a in accs:
-            em_low = a["email"].lower()
-            if em_low in bad_map:
-                em_reason = bad_map[em_low]
-                matched_bad_lines.append(f"{a['email']} — {em_reason}")
-                bad_updates.append((em_reason, a["id"]))
+        for seller in sellers_in_date:
+            tid = seller["tenant_id"]
+            cur.execute("""
+                SELECT id, payout_amount, good_count, bad_count, total_count
+                FROM reports
+                WHERE tenant_id = %s AND report_date = %s
+                ORDER BY id ASC LIMIT 1
+            """, (tid, target_date))
+            existing = cur.fetchone()
+            if existing:
+                results.append({
+                    "seller": seller["name"],
+                    "tenant_id": tid,
+                    "total": existing["total_count"],
+                    "good": existing["good_count"],
+                    "bad": existing["bad_count"],
+                    "payout": float(existing["payout_amount"]),
+                    "status": "already_dispatched",
+                    "already_dispatched": True,
+                    "message": f'Report #{existing["id"]} pehle se maujood hai; duplicate report nahi banayi.'
+                })
+                continue
+
+            rate = float(seller["custom_rate"])
+            cur.execute("""
+                SELECT id, email FROM accounts
+                WHERE tenant_id = %s AND submit_date = %s AND status != 'archived'
+                ORDER BY id FOR UPDATE
+            """, (tid, target_date))
+            account_rows = cur.fetchall()
+            bad_lines = []
+            good_ids = []
+            bad_updates = []
+            for account in account_rows:
+                email_lower = account["email"].lower()
+                if email_lower in bad_map:
+                    reason = bad_map[email_lower]
+                    bad_lines.append(f'{account["email"]} — {reason}')
+                    bad_updates.append((reason, account["id"]))
+                else:
+                    good_ids.append(account["id"])
+
+            if bad_updates:
+                cur.executemany(
+                    "UPDATE accounts SET status = 'returned', defect_reason = %s WHERE id = %s",
+                    bad_updates
+                )
+            if good_ids:
+                cur.executemany(
+                    "UPDATE accounts SET status = 'good', defect_reason = '' WHERE id = %s",
+                    [(account_id,) for account_id in good_ids]
+                )
+
+            total_count = len(account_rows)
+            bad_count = len(bad_lines)
+            good_count = total_count - bad_count
+            payout = round(good_count * rate, 2)
+            report_status = "has_defects" if bad_count else "all_good"
+            if bad_count == 0:
+                message = f"All Good! ({target_date} - {day_name}) aapke tamam {total_count} accounts clear hain. Admin se report/payment le lein."
             else:
-                good_ids.append(a["id"])
+                message = f"Report ({target_date} - {day_name}): Total {total_count} | Good: {good_count} | Returned/Bad: {bad_count}."
 
-        if bad_updates:
-            cur.executemany(
-                "UPDATE accounts SET status = 'returned', defect_reason = %s WHERE id = %s",
-                bad_updates
-            )
-        if good_ids:
-            cur.executemany(
-                "UPDATE accounts SET status = 'good', defect_reason = '' WHERE id = %s",
-                [(aid,) for aid in good_ids]
-            )
+            cur.execute("""
+                INSERT INTO reports (
+                    tenant_id, report_date, report_day, total_count, good_count,
+                    bad_count, rate_applied, payout_amount, status, message,
+                    bad_emails_json, created_at
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id
+            """, (
+                tid, target_date, day_name, total_count, good_count, bad_count,
+                rate, payout, report_status, message, "\n".join(bad_lines), now
+            ))
+            report_id = cur.fetchone()["id"]
+            results.append({
+                "seller": seller["name"],
+                "tenant_id": tid,
+                "total": total_count,
+                "good": good_count,
+                "bad": bad_count,
+                "payout": payout,
+                "status": report_status,
+                "already_dispatched": False,
+                "report_id": report_id,
+                "whatsapp": seller["whatsapp"],
+                "message": message
+            })
 
-        total_c = len(accs)
-        bad_c = len(matched_bad_lines)
-        good_c = total_c - bad_c
-        payout = round(good_c * rate, 2)
-        status = "has_defects" if bad_c > 0 else "all_good"
-
-        if bad_c == 0:
-            msg = f"All Good! ({target_date} - {day_name}) aapke tamam {total_c} accounts clear hain. Admin se report/payment le lein."
-        else:
-            msg = f"Report ({target_date} - {day_name}): Total {total_c} | Good: {good_c} | Returned/Bad: {bad_c}."
-
-        cur.execute("""
-            INSERT INTO reports (tenant_id, report_date, report_day, total_count, good_count, bad_count, rate_applied, payout_amount, status, message, bad_emails_json, created_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        """, (tid, target_date, day_name, total_c, good_c, bad_c, rate, payout, status, msg, "\n".join(matched_bad_lines), now))
-
-        results.append({
-            "seller": s["name"],
-            "tenant_id": tid,
-            "total": total_c,
-            "good": good_c,
-            "bad": bad_c,
-            "payout": payout,
-            "status": status,
-            "whatsapp": s["whatsapp"],
-            "message": msg
-        })
-
-    conn.commit()
-    cur.close()
-    conn.close()
-    st.cache_data.clear()
-    return results
+        conn.commit()
+        st.cache_data.clear()
+        return results
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
 
 
 @st.cache_data(ttl=15, show_spinner=False)
@@ -652,3 +693,174 @@ def archive_seller_day(tenant_id: str, target_date: str):
     cur.close()
     conn.close()
     st.cache_data.clear()
+
+# ---------- SELLER ↔ ADMIN CHAT ----------
+def get_seller_chat_messages(tenant_id: str) -> List[Dict]:
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("""
+        SELECT id, tenant_id, sender_tenant_id, sender_role, sender_name, message, created_at
+        FROM seller_chat_messages
+        WHERE tenant_id = %s
+        ORDER BY id ASC
+    """, (tenant_id,))
+    rows = cur.fetchall()
+    cur.close()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+def send_seller_chat_message(
+    tenant_id: str, sender_tenant_id: str, sender_role: str, message: str
+) -> Tuple[bool, str]:
+    clean_message = (message or "").strip()
+    if not clean_message:
+        return False, "Message khali nahi ho sakta."
+    if sender_role not in ("seller", "admin"):
+        return False, "Invalid sender role."
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT name, role FROM users WHERE tenant_id = %s", (sender_tenant_id,))
+        sender = cur.fetchone()
+        cur.execute("SELECT tenant_id FROM users WHERE tenant_id = %s AND role = 'seller'", (tenant_id,))
+        seller = cur.fetchone()
+        if not sender or sender["role"] != sender_role or not seller:
+            conn.rollback()
+            return False, "Chat access verify nahi ho saka."
+        if sender_role == "seller" and sender_tenant_id != tenant_id:
+            conn.rollback()
+            return False, "Seller sirf apni chat mein message bhej sakta hai."
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        cur.execute("""
+            INSERT INTO seller_chat_messages
+                (tenant_id, sender_tenant_id, sender_role, sender_name, message, created_at)
+            VALUES (%s, %s, %s, %s, %s, %s)
+        """, (tenant_id, sender_tenant_id, sender_role, sender["name"], clean_message, now))
+        conn.commit()
+        return True, "Message send ho gaya."
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
+# ---------- ADMIN-ONLY REPORT SHARING ----------
+@st.cache_data(ttl=15, show_spinner=False)
+def get_admins() -> List[Dict]:
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT tenant_id, name, email, created_at FROM users WHERE role = 'admin' ORDER BY name")
+    rows = cur.fetchall()
+    cur.close()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+def create_admin_account(name: str, email: str, password: str) -> Tuple[bool, str]:
+    clean_name = (name or "").strip()
+    clean_email = (email or "").strip().lower()
+    if not clean_name or not clean_email or not password:
+        return False, "Name, email aur password required hain."
+    if len(password) < 8:
+        return False, "Admin password kam az kam 8 characters ka hona chahiye."
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    tenant_id = "TENANT-ADM-" + secrets.token_hex(8).upper()
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute("""
+            INSERT INTO users (tenant_id, name, email, password_hash, role, custom_rate, created_at)
+            VALUES (%s, %s, %s, %s, 'admin', 0.0, %s)
+        """, (tenant_id, clean_name, clean_email, hash_password(password), now))
+        conn.commit()
+        st.cache_data.clear()
+        return True, "Admin account create ho gaya. Ab woh Admin Panel se login kar sakta hai."
+    except psycopg2.errors.UniqueViolation:
+        conn.rollback()
+        return False, "Ye email pehle se registered hai."
+    finally:
+        cur.close()
+        conn.close()
+
+
+def send_admin_report(
+    sender_tenant_id: str,
+    recipient_tenant_id: str,
+    title: str,
+    message: str = "",
+    attachment_name: str = "",
+    attachment_data: Optional[bytes] = None
+) -> Tuple[bool, str]:
+    clean_title = (title or "").strip()
+    if not clean_title:
+        return False, "Report title required hai."
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT tenant_id FROM users WHERE tenant_id = %s AND role = 'admin'", (sender_tenant_id,))
+        sender = cur.fetchone()
+        cur.execute("SELECT tenant_id FROM users WHERE tenant_id = %s AND role = 'admin'", (recipient_tenant_id,))
+        recipient = cur.fetchone()
+        if not sender or not recipient:
+            conn.rollback()
+            return False, "Sirf admin accounts ke darmiyan reports share ho sakti hain."
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        cur.execute("""
+            INSERT INTO admin_reports (
+                sender_tenant_id, recipient_tenant_id, title, message,
+                attachment_name, attachment_data, created_at
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+        """, (
+            sender_tenant_id, recipient_tenant_id, clean_title,
+            (message or "").strip(), attachment_name or "", attachment_data, now
+        ))
+        conn.commit()
+        return True, "Report doosre admin ko send ho gayi."
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
+def get_admin_reports(admin_tenant_id: str) -> List[Dict]:
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("""
+        SELECT r.*, s.name AS sender_name, recipient.name AS recipient_name
+        FROM admin_reports r
+        JOIN users s ON s.tenant_id = r.sender_tenant_id AND s.role = 'admin'
+        JOIN users recipient ON recipient.tenant_id = r.recipient_tenant_id AND recipient.role = 'admin'
+        WHERE r.recipient_tenant_id = %s OR r.sender_tenant_id = %s
+        ORDER BY r.id DESC
+    """, (admin_tenant_id, admin_tenant_id))
+    rows = cur.fetchall()
+    cur.close()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+def mark_admin_report_read(report_id: int, recipient_tenant_id: str) -> bool:
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        cur.execute("""
+            UPDATE admin_reports SET read_at = %s
+            WHERE id = %s AND recipient_tenant_id = %s AND read_at = ''
+        """, (now, report_id, recipient_tenant_id))
+        changed = cur.rowcount > 0
+        conn.commit()
+        return changed
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
