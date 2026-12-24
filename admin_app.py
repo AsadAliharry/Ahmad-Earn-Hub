@@ -301,7 +301,7 @@ elif page == "Bulk Dispatch":
                     parse_errors.append(f"Line {line_no}: status Good ya Bad hona chahiye.")
 
             if parse_errors:
-                st.error("Entry check karein:\\n" + "\\n".join(parse_errors[:15]))
+                st.error("Entry check karein:\n" + "\n".join(parse_errors[:15]))
             elif not parsed_statuses:
                 st.warning("Pehle email aur uska Good/Bad status enter karein.")
             else:
