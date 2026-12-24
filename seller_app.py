@@ -292,6 +292,23 @@ elif page == "Upload Accounts":
 
 elif page == "Reports & History":
     st.markdown('<div class="hero"><h2>Reports & history</h2><p>Review dispatched reports, returned accounts and your active submitted account list.</p></div>', unsafe_allow_html=True)
+    st.markdown("### Reports shared by Admin")
+    broadcast_reports = db.get_seller_broadcast_reports(tid)
+    if broadcast_reports:
+        for br in broadcast_reports:
+            with st.expander(f'{br["report_date"]} ({br["report_day"]}) · {br["status_filter"]} · {br["account_count"]} accounts'):
+                st.caption(f'Sent: {br["created_at"]}')
+                st.code(br.get("account_lines") or "No account details", language=None)
+                st.download_button(
+                    "Download account report (TXT)",
+                    data=br.get("account_lines") or "",
+                    file_name=f'account_report_{br["report_date"]}_{br["id"]}.txt',
+                    mime="text/plain",
+                    key=f'seller_broadcast_download_{br["id"]}'
+                )
+    else:
+        st.info("Abhi Admin ki taraf se koi additional account report share nahi hui.")
+
     st.markdown("### Dispatched reports")
     if reports:
         for r in reports:
