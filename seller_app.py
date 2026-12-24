@@ -24,7 +24,6 @@ h2{font-size:1.45rem!important;font-weight:750!important}
 h3{font-size:1.1rem!important;font-weight:700!important}
 p,[data-testid="stCaptionContainer"]{color:#687d73}
 .block-container{padding-left:2.2rem;padding-right:2.2rem}
-[data-testid="stTabs"]{display:none}
 [data-testid="stMetric"]{background:#fff;border:1px solid #e3ece6;border-radius:16px;padding:18px 20px;box-shadow:0 5px 18px rgba(25,70,48,.035)}
 [data-testid="stMetricLabel"]{color:#71847b!important;font-weight:600}
 [data-testid="stMetricValue"]{color:#18352c!important;font-weight:800}
@@ -129,10 +128,12 @@ returned_count = sum(1 for a in all_accounts if a["status"] == "returned")
 total_count = len(all_accounts)
 latest_payout = reports[0]["payout_amount"] if reports else 0
 
+if "seller_nav_jump" in st.session_state:
+    st.session_state["seller_nav"] = st.session_state.pop("seller_nav_jump")
 with st.sidebar:
     brand()
     st.markdown('<div class="eyebrow">MENU</div>', unsafe_allow_html=True)
-    page = st.radio("Seller navigation", ["Overview", "Upload Accounts", "Reports & History", "Payout Profile"], label_visibility="collapsed")
+    page = st.radio("Seller navigation", ["Overview", "Upload Accounts", "Reports & History", "Payout Profile"], key="seller_nav", label_visibility="collapsed")
     st.markdown("---")
     st.markdown(f"**👤 {user['name']}**")
     st.caption(f"Seller ID · {tid}")
