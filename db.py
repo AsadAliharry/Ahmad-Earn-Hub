@@ -1107,6 +1107,7 @@ def send_admin_report(
             (message or "").strip(), attachment_name or "", attachment_data, now
         ))
         conn.commit()
+        get_admin_reports.clear()
         return True, "Report doosre admin ko send ho gayi."
     except Exception:
         conn.rollback()
@@ -1116,6 +1117,7 @@ def send_admin_report(
         conn.close()
 
 
+@st.cache_data(ttl=5, show_spinner=False)
 def get_admin_reports(admin_tenant_id: str) -> List[Dict]:
     conn = get_conn()
     cur = conn.cursor()
@@ -1144,6 +1146,8 @@ def mark_admin_report_read(report_id: int, recipient_tenant_id: str) -> bool:
         """, (now, report_id, recipient_tenant_id))
         changed = cur.rowcount > 0
         conn.commit()
+        if changed:
+            get_admin_reports.clear()
         return changed
     except Exception:
         conn.rollback()
