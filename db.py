@@ -126,6 +126,19 @@ def init_db():
     """)
     cur.execute("CREATE INDEX IF NOT EXISTS idx_seller_broadcast_reports_tenant ON seller_broadcast_reports (tenant_id, report_date, id DESC)")
 
+    cur.execute("ALTER TABLE reports ADD COLUMN IF NOT EXISTS dispatch_batch_id BIGINT")
+    cur.execute("ALTER TABLE seller_broadcast_reports ADD COLUMN IF NOT EXISTS dispatch_batch_id BIGINT")
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS order_dispatch_batches (
+            id BIGSERIAL PRIMARY KEY,
+            order_number TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active',
+            created_at TEXT NOT NULL,
+            reset_at TEXT DEFAULT ''
+        )
+    """)
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_order_dispatch_batches_active ON order_dispatch_batches (order_number, status, id DESC)")
+
     cur.execute("""
         CREATE TABLE IF NOT EXISTS user_sessions (
             token TEXT PRIMARY KEY,
@@ -996,12 +1009,93 @@ def apply_order_statuses(order_number: str, statuses: Dict[str, Dict[str, str]])
         conn.close()
 
 
+def get_order_dispatch_dashboard(order_number: str) -> List[Dict]:
+    """Return only reports belonging to the currently active dashboard cycle."""
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("""
+        SELECT id FROM order_dispatch_batches
+        WHERE order_number = %s AND status = 'active'
+        ORDER BY id DESC LIMIT 1
+    """, (order_number,))
+    batch = cur.fetchone()
+    if not batch:
+        cur.close(); conn.close()
+        return []
+    cur.execute("""
+        SELECT r.id AS report_id, u.name AS seller, r.report_date AS date,
+               r.total_count AS total, r.good_count AS good, r.bad_count AS bad,
+               r.rate_applied AS rate, r.payout_amount AS payout,
+               r.status, r.payout_status
+        FROM reports r JOIN users u ON u.tenant_id = r.tenant_id
+        WHERE r.dispatch_batch_id = %s
+        ORDER BY r.report_date, u.name, r.id
+    """, (batch["id"],))
+    rows = [dict(row) for row in cur.fetchall()]
+    cur.close(); conn.close()
+    return rows
+
+
+def reset_order_dispatch_dashboard(order_number: str) -> Tuple[bool, str]:
+    """Close the selected order's current dashboard cycle and start a clean one; keep history."""
+    conn = get_conn()
+    cur = conn.cursor()
+    now = datetime.now(PKT).strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("ORDER-DISPATCH:" + order_number,))
+        cur.execute("""
+            SELECT id FROM order_dispatch_batches
+            WHERE order_number = %s AND status = 'active'
+            ORDER BY id DESC LIMIT 1 FOR UPDATE
+        """, (order_number,))
+        active = cur.fetchone()
+        if active:
+            old_batch_id = active["id"]
+            cur.execute("""
+                UPDATE order_dispatch_batches SET status = 'reset', reset_at = %s
+                WHERE id = %s
+            """, (now, old_batch_id))
+            # Preserve old reports for history, but prevent an unpaid superseded cycle
+            # from being counted again in the seller's available payout balance.
+            cur.execute("""
+                UPDATE reports SET payout_status = 'superseded'
+                WHERE dispatch_batch_id = %s AND payout_status = 'unpaid'
+            """, (old_batch_id,))
+        cur.execute("""
+            INSERT INTO order_dispatch_batches (order_number, status, created_at)
+            VALUES (%s, 'active', %s)
+        """, (order_number, now))
+        conn.commit()
+        st.cache_data.clear()
+        return True, f"Order #{order_number} ka live dashboard reset ho gaya. Purani reports history mein محفوظ hain."
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
 def dispatch_order_reports(order_number: str) -> Tuple[bool, str, List[Dict]]:
     """Create one date-specific report per seller within an Admin-selected order number."""
     conn = get_conn(); cur = conn.cursor()
     now = datetime.now(PKT).strftime("%Y-%m-%d %H:%M:%S")
     try:
         cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("ORDER-DISPATCH:" + order_number,))
+        cur.execute("""
+            SELECT id FROM order_dispatch_batches
+            WHERE order_number = %s AND status = 'active'
+            ORDER BY id DESC LIMIT 1 FOR UPDATE
+        """, (order_number,))
+        active_batch = cur.fetchone()
+        if active_batch:
+            batch_id = active_batch["id"]
+        else:
+            cur.execute("""
+                INSERT INTO order_dispatch_batches (order_number, status, created_at)
+                VALUES (%s, 'active', %s) RETURNING id
+            """, (order_number, now))
+            batch_id = cur.fetchone()["id"]
         cur.execute("""
             SELECT a.tenant_id, u.name AS seller_name, u.custom_rate, u.whatsapp,
                    a.submit_date, a.email, a.status, a.defect_reason
@@ -1021,8 +1115,8 @@ def dispatch_order_reports(order_number: str) -> Tuple[bool, str, List[Dict]]:
             groups[key]["rows"].append(row)
         results = []
         for (tenant_id, target_date), item in groups.items():
-            cur.execute("SELECT id FROM reports WHERE tenant_id = %s AND report_date = %s AND order_number = %s LIMIT 1",
-                        (tenant_id, target_date, order_number))
+            cur.execute("SELECT id FROM reports WHERE tenant_id = %s AND report_date = %s AND order_number = %s AND dispatch_batch_id = %s LIMIT 1",
+                        (tenant_id, target_date, order_number, batch_id))
             existing = cur.fetchone()
             if existing:
                 results.append({"seller": item["seller"], "date": target_date, "order_number": order_number,
@@ -1043,20 +1137,20 @@ def dispatch_order_reports(order_number: str) -> Tuple[bool, str, List[Dict]]:
             message = (f"Order #{order_number} · {target_date}: Total {total_count} | Good {len(good)} | Bad {len(bad)} | Payment PKR {payout:,.2f}.")
             cur.execute("""
                 INSERT INTO reports (tenant_id, report_date, report_day, total_count, good_count,
-                    bad_count, rate_applied, payout_amount, status, message, bad_emails_json, created_at, order_number)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
+                    bad_count, rate_applied, payout_amount, status, message, bad_emails_json, created_at, order_number, dispatch_batch_id)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
             """, (tenant_id, target_date, datetime.strptime(target_date, "%Y-%m-%d").strftime("%A"),
                   total_count, len(good), len(bad), item["rate"], payout, report_status,
-                  message, "\n".join(bad_lines), now, order_number))
+                  message, "\n".join(bad_lines), now, order_number, batch_id))
             report_id = cur.fetchone()["id"]
             seller_lines = [f'{x["email"]} | Good' for x in good] + [f'{x["email"]} | Bad | {x["defect_reason"]}' for x in bad]
             cur.execute("""
                 INSERT INTO seller_broadcast_reports
-                    (tenant_id, report_date, report_day, status_filter, title, account_lines, account_count, created_at)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                    (tenant_id, report_date, report_day, status_filter, title, account_lines, account_count, created_at, dispatch_batch_id)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
             """, (tenant_id, target_date, datetime.strptime(target_date, "%Y-%m-%d").strftime("%A"),
                   "Order " + order_number, f"Order #{order_number} Account Report",
-                  "\n".join(seller_lines), len(seller_lines), now))
+                  "\n".join(seller_lines), len(seller_lines), now, batch_id))
             results.append({"seller": item["seller"], "date": target_date, "total": total_count,
                             "good": len(good), "bad": len(bad), "rate": item["rate"], "payout": payout,
                             "whatsapp": item["whatsapp"], "report_id": report_id, "status": "Sent"})
