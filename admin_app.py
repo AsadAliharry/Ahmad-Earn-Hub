@@ -164,8 +164,6 @@ all_reports = db.get_reports()
 today_str = datetime.now(PKT).strftime("%Y-%m-%d")
 today_accounts = db.get_accounts(submit_date=today_str, include_archived=True, admin_view=True)
 unreviewed_duplicates = db.get_duplicate_events(unreviewed_only=True)
-if unreviewed_duplicates:
-    st.warning(f"⚠️ {len(unreviewed_duplicates)} confidential duplicate-account alert(s) need admin review. Sellers are not shown these alerts.")
 my_admin_reports = db.get_admin_reports(st.session_state.admin_user["tenant_id"])
 unread_admin_reports = sum(
     1 for report in my_admin_reports
@@ -180,7 +178,23 @@ with head_l:
     st.title("Admin Control Center")
     st.caption("Monitor seller activity, dispatch reports and manage the complete account database.")
 with head_r:
-    st.markdown(f"<div style='text-align:right;padding-top:16px;color:#9aabc2;font-size:13px'>📅 {today_str}<br><b style='color:#e8eef8'>System overview</b></div>",unsafe_allow_html=True)
+    st.markdown(f"<div style='text-align:right;padding-top:10px;color:#9aabc2;font-size:13px'>📅 {today_str}<br><b style='color:#e8eef8'>System overview</b></div>",unsafe_allow_html=True)
+    with st.popover(f"🔔 Notifications ({len(unreviewed_duplicates)})", use_container_width=True):
+        st.markdown("### Duplicate submission alerts")
+        st.caption("Private admin notifications · Sellers cannot see this panel.")
+        if unreviewed_duplicates:
+            for dup in unreviewed_duplicates:
+                with st.container(border=True):
+                    st.markdown(f"**{dup['email']}**")
+                    st.caption(f"Received {dup['submit_date']} · Seller: {dup['seller_name']}")
+                    st.write(f"Original: {dup['previous_submit_date']} · {dup['previous_seller_name']}")
+                    st.write(f"Original status: {dup['latest_previous_status']} · Report: {('#' + str(dup['latest_previous_report_id'])) if dup.get('latest_previous_report_id') else 'Not dispatched'}")
+                    st.caption(f"Original payout: PKR {float(dup['latest_previous_payout'] or 0):,.2f} · {dup['latest_previous_payout_status']}")
+                    if st.button("Mark as reviewed", key=f"top_dup_review_{dup['id']}"):
+                        db.mark_duplicate_event_reviewed(dup["id"])
+                        st.rerun()
+        else:
+            st.success("No new duplicate notifications.")
 
 if page == "Overview":
     st.markdown('<div class="hero"><h2>Operations overview</h2><p>Your control room for seller activity, account submissions and report dispatch.</p></div>',unsafe_allow_html=True)
@@ -325,22 +339,35 @@ elif page == "Seller Management":
                 db.delete_seller_completely(sel["tenant_id"])
                 st.success(f'{sel["name"]} ka account aur sara data delete ho gaya!')
                 st.rerun()
-        st.markdown("### Confidential duplicate alerts")
         seller_duplicates = db.get_duplicate_events(tenant_id=sel["tenant_id"])
-        if seller_duplicates:
-            for dup in seller_duplicates:
-                with st.container(border=True):
-                    st.error(f'Duplicate submitted: {dup["email"]} · {dup["submit_date"]}')
-                    st.write(f'Previous submission: {dup["previous_submit_date"]} · Seller: {dup["previous_seller_name"]} · Previous status: {dup["latest_previous_status"]}')
-                    st.write(f'Previous report: {("#" + str(dup["latest_previous_report_id"])) if dup.get("latest_previous_report_id") else "Not dispatched"} · Good: {dup["latest_previous_good_count"]} · Bad: {dup["latest_previous_bad_count"]} · Previous payout: PKR {float(dup["latest_previous_payout"]):,.2f} ({dup["latest_previous_payout_status"]})')
-                    if not dup.get("reviewed_at"):
-                        if st.button("Mark duplicate alert reviewed", key=f'dup_review_{dup["id"]}'):
-                            db.mark_duplicate_event_reviewed(dup["id"])
-                            st.rerun()
-                    else:
-                        st.caption(f'Reviewed: {dup["reviewed_at"]}')
-        else:
-            st.success("Is seller ke liye koi cross-date duplicate submission detect nahi hui.")
+        with st.expander(f"📥 Duplicate Received Mails ({len(seller_duplicates)})", expanded=False):
+            st.caption("All duplicate emails received for this seller are grouped together in one list. This information is admin-only.")
+            if seller_duplicates:
+                duplicate_rows = []
+                for dup in seller_duplicates:
+                    duplicate_rows.append({
+                        "Duplicate Email": dup["email"],
+                        "Received Date": dup["submit_date"],
+                        "Original Date": dup["previous_submit_date"],
+                        "Original Seller": dup["previous_seller_name"],
+                        "Original Status": dup["latest_previous_status"],
+                        "Original Report": f'#{dup["latest_previous_report_id"]}' if dup.get("latest_previous_report_id") else "Not dispatched",
+                        "Original Good": dup["latest_previous_good_count"],
+                        "Original Bad": dup["latest_previous_bad_count"],
+                        "Original Payout (PKR)": float(dup["latest_previous_payout"] or 0),
+                        "Payout Status": dup["latest_previous_payout_status"],
+                        "Alert Reviewed": "Yes" if dup.get("reviewed_at") else "No",
+                    })
+                st.dataframe(pd.DataFrame(duplicate_rows), use_container_width=True, hide_index=True)
+                pending_seller_duplicates = [d for d in seller_duplicates if not d.get("reviewed_at")]
+                if pending_seller_duplicates:
+                    review_ids = [int(d["id"]) for d in pending_seller_duplicates]
+                    if st.button("Mark all seller duplicate alerts as reviewed", key=f"review_all_dups_{sel['tenant_id']}"):
+                        for duplicate_id in review_ids:
+                            db.mark_duplicate_event_reviewed(duplicate_id)
+                        st.rerun()
+            else:
+                st.info("Is seller ke liye abhi koi duplicate received mails nahi hain.")
 
         st.markdown("### Daily seller performance")
         seller_dates = sorted({x["submit_date"] for x in db.get_accounts(tenant_id=sel["tenant_id"],include_archived=True,admin_view=True)}, reverse=True)
