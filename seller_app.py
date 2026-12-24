@@ -285,7 +285,10 @@ elif page == "Upload Accounts":
         else:
             added, skipped = db.add_accounts(tid, parsed, today_str)
             if added:
+                assigned_order = db.get_latest_submission_order(tid, today_str)
                 st.success(f"Submission processed successfully. {added} account records saved.")
+                if assigned_order:
+                    st.info(f"Your Order Number: #{assigned_order} — please keep this number for your records.")
             else:
                 st.warning("No new account records were saved. If this date's report is already finalized, contact Admin before submitting further accounts.")
     st.markdown("</div>", unsafe_allow_html=True)
