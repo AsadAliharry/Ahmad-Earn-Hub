@@ -134,6 +134,21 @@ def init_db():
         )
     """)
 
+    cur.execute("ALTER TABLE accounts ADD COLUMN IF NOT EXISTS order_number TEXT NOT NULL DEFAULT '1'")
+    cur.execute("ALTER TABLE reports ADD COLUMN IF NOT EXISTS order_number TEXT NOT NULL DEFAULT '1'")
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS order_number_settings (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            active_order_number TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+    cur.execute("""
+        INSERT INTO order_number_settings (id, active_order_number, updated_at)
+        VALUES (1, '1', %s) ON CONFLICT (id) DO NOTHING
+    """, (datetime.now(PKT).strftime("%Y-%m-%d %H:%M:%S"),))
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_accounts_order_number ON accounts (order_number, submit_date, tenant_id)")
+
     cur.execute("ALTER TABLE reports ADD COLUMN IF NOT EXISTS payout_status TEXT NOT NULL DEFAULT 'unpaid'")
 
     cur.execute("""
@@ -438,6 +453,8 @@ def add_accounts(tenant_id: str, parsed_lines: List[Tuple[str, str]], submit_dat
     try:
         # Coordinate submissions with verification and final dispatch for this date.
         cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (s_date,))
+        cur.execute("SELECT active_order_number FROM order_number_settings WHERE id = 1 FOR SHARE")
+        active_order = cur.fetchone()["active_order_number"]
         for em, pw in parsed_lines:
             em_clean = em.strip().lower()
             if not em_clean or "@" not in em_clean:
@@ -520,12 +537,12 @@ def add_accounts(tenant_id: str, parsed_lines: List[Tuple[str, str]], submit_dat
             cur.execute("""
                 INSERT INTO accounts
                     (tenant_id, batch_id, email, password, submit_date, submit_day,
-                     status, duplicate_of_account_id, created_at)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                     status, duplicate_of_account_id, created_at, order_number)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING id
             """, (
                 tenant_id, batch_id, em_clean, pw.strip(), s_date, s_day,
-                initial_status, previous["id"] if previous else None, created_at
+                initial_status, previous["id"] if previous else None, created_at, active_order
             ))
             account_id = cur.fetchone()["id"]
             if previous:
@@ -816,6 +833,90 @@ def dispatch_verified_reports(target_date: str) -> Tuple[bool, str, List[Dict]]:
     finally:
         cur.close()
         conn.close()
+
+
+
+def get_active_order_number() -> str:
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT active_order_number FROM order_number_settings WHERE id = 1")
+    row = cur.fetchone(); cur.close(); conn.close()
+    return str(row["active_order_number"]) if row else "1"
+
+
+def set_active_order_number(order_number: str) -> Tuple[bool, str]:
+    value = (order_number or "").strip()
+    if not value or len(value) > 40:
+        return False, "Order Number 1 se 40 characters ka hona chahiye."
+    now = datetime.now(PKT).strftime("%Y-%m-%d %H:%M:%S")
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("UPDATE order_number_settings SET active_order_number = %s, updated_at = %s WHERE id = 1", (value, now))
+        conn.commit(); st.cache_data.clear()
+        return True, f"Active Order Number ab {value} hai. Purane accounts ka number change nahi hoga."
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+
+def get_latest_submission_order(tenant_id: str, target_date: str) -> Optional[str]:
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT order_number FROM accounts WHERE tenant_id = %s AND submit_date = %s ORDER BY id DESC LIMIT 1", (tenant_id, target_date))
+    row = cur.fetchone(); cur.close(); conn.close()
+    return str(row["order_number"]) if row else None
+
+
+def get_order_numbers() -> List[str]:
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("SELECT DISTINCT order_number FROM accounts ORDER BY order_number")
+    rows = [str(r["order_number"]) for r in cur.fetchall()]
+    cur.close(); conn.close()
+    return rows
+
+
+def get_order_accounts(order_number: str) -> List[Dict]:
+    conn = get_conn(); cur = conn.cursor()
+    cur.execute("""
+        SELECT a.id, a.tenant_id, u.name AS seller_name, u.whatsapp, u.custom_rate,
+               a.submit_date, a.email, a.status, a.defect_reason, a.order_number
+        FROM accounts a JOIN users u ON u.tenant_id = a.tenant_id
+        WHERE a.order_number = %s ORDER BY a.submit_date, u.name, a.id
+    """, (order_number,))
+    rows = [dict(r) for r in cur.fetchall()]
+    cur.close(); conn.close()
+    for row in rows:
+        if row["status"] == "duplicate":
+            row["status"] = "pending"
+            row["defect_reason"] = ""
+    return rows
+
+
+def apply_order_bad_reasons(order_number: str, bad_reasons: Dict[str, str]) -> Dict:
+    """Pasted bad email reasons are preserved verbatim; other non-duplicate order accounts become Good."""
+    clean = {e.strip().lower(): (r or "").strip() for e, r in (bad_reasons or {}).items() if e.strip()}
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("ORDER:" + order_number,))
+        cur.execute("SELECT id, email, status FROM accounts WHERE order_number = %s FOR UPDATE", (order_number,))
+        rows = cur.fetchall()
+        known = {r["email"].lower() for r in rows}
+        matched = set()
+        for row in rows:
+            if row["status"] in ("duplicate", "archived"):
+                continue
+            reason = clean.get(row["email"].lower())
+            if reason:
+                cur.execute("UPDATE accounts SET status = 'returned', defect_reason = %s WHERE id = %s", (reason, row["id"]))
+                matched.add(row["email"].lower())
+            else:
+                cur.execute("UPDATE accounts SET status = 'good', defect_reason = '' WHERE id = %s", (row["id"],))
+        conn.commit(); st.cache_data.clear()
+        return {"good_count": sum(1 for r in rows if r["status"] not in ("duplicate","archived") and r["email"].lower() not in clean),
+                "bad_count": len(matched), "unmatched": sorted(set(clean)-known)}
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
 
 
 def get_seller_broadcast_preview(target_date: str, status_filter: str = "All statuses") -> List[Dict]:
