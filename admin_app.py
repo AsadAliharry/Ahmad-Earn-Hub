@@ -550,121 +550,25 @@ elif page == "Seller Chat":
                 st.rerun()
 
 elif page == "Admin Reports":
-    st.markdown('<div class="hero"><h2>Private admin reports & Giving Report</h2><p>Share internal information and bad-account-only reports with another administrator. Sellers cannot access this area.</p></div>', unsafe_allow_html=True)
-    admins = db.get_admins()
-    st.markdown("### Giving Report · Bad accounts only")
-    giving_dates = db.get_available_dates()
-    if giving_dates:
-        giving_date = st.selectbox("Submission date for Giving Report", giving_dates, key="giving_report_date")
-        giving_seller_options = {"All sellers": None}
-        giving_seller_options.update({f'{x["name"]} ({x["tenant_id"]})': x["tenant_id"] for x in sellers})
-        giving_seller_label = st.selectbox("Seller filter", list(giving_seller_options.keys()), key="giving_report_seller")
-        bad_rows = db.get_bad_accounts_for_giving_report(giving_date, giving_seller_options[giving_seller_label])
-        if bad_rows:
-            bad_text = "\n".join(f'{x["email"]} | {x["seller_name"]} | {x["status"]} | {x["defect_reason"] or "Duplicate / excluded"}' for x in bad_rows)
-            st.caption(f'{len(bad_rows)} bad/duplicate accounts selected. Good accounts are not included.')
-            st.code(bad_text, language=None)
-            st.download_button("Download Giving Report (TXT)", data=bad_text, file_name=f"giving_report_{giving_date}.txt", mime="text/plain")
-            giving_admins = db.get_admins()
-            giving_recipients = [x for x in giving_admins if x["tenant_id"] != st.session_state.admin_user["tenant_id"]]
-            if giving_recipients:
-                giving_admin_map = {f'{x["name"]} ({x["email"]})': x for x in giving_recipients}
-                with st.form("giving_report_form"):
-                    giving_recipient_label = st.selectbox("Send Giving Report to admin", list(giving_admin_map.keys()))
-                    friend_whatsapp = st.text_input("Friend's WhatsApp number (optional, country code)")
-                    giving_message = st.text_area("Message", value=f"Bad accounts report for {giving_date}. Total bad/duplicate: {len(bad_rows)}.")
-                    send_giving = st.form_submit_button("Send Giving Report")
-                if send_giving:
-                    recipient = giving_admin_map[giving_recipient_label]
-                    payload = bad_text.encode("utf-8")
-                    ok, msg = db.send_admin_report(st.session_state.admin_user["tenant_id"], recipient["tenant_id"], f"Giving Report - {giving_date}", giving_message, f"giving_report_{giving_date}.txt", payload)
-                    st.success(msg) if ok else st.error(msg)
-                    wa_digits = db.normalize_whatsapp(friend_whatsapp)
-                    if ok and wa_digits:
-                        wa_message = (
-                            f"Ahmad Earn Hub — Giving Report for {giving_date}\n"
-                            f"Bad/duplicate accounts: {len(bad_rows)}\n\n"
-                            + (bad_text if len(bad_text) <= 5000 else "The complete list is attached in the Admin Reports inbox. Please download it there.")
-                        )
-                        st.markdown(f'[Share Giving Report on WhatsApp](https://wa.me/{wa_digits}?text={quote(wa_message)})')
-            else:
-                st.info("Giving Report bhejne ke liye pehle doosra admin account create karein.")
-        else:
-            st.success("Is date/filter ke liye koi bad account nahi. Giving Report empty hai.")
+    st.markdown('<div class="hero"><h2>Seller Account Reports</h2><p>Choose a submission date and account status, then send each seller their own account list.</p></div>', unsafe_allow_html=True)
+    broadcast_dates = db.get_available_dates()
+    if not broadcast_dates:
+        st.info("Abhi kisi seller ne accounts upload nahi kiye.")
     else:
-        st.info("Abhi koi submission date available nahi.")
-    st.markdown("### Admin accounts")
-    with st.expander("Create another admin login"):
-        with st.form("create_admin_account_form"):
-            admin_name = st.text_input("Admin name")
-            admin_email = st.text_input("Admin email")
-            admin_password = st.text_input("Temporary password (minimum 8 characters)", type="password")
-            create_admin_submit = st.form_submit_button("Create admin account")
-        if create_admin_submit:
-            ok, msg = db.create_admin_account(admin_name, admin_email, admin_password)
-            st.success(msg) if ok else st.error(msg)
-            if ok:
-                st.rerun()
-
-    admins = db.get_admins()
-    other_admins = [item for item in admins if item["tenant_id"] != st.session_state.admin_user["tenant_id"]]
-    st.markdown("### Send an internal report")
-    if not other_admins:
-        st.info("Pehle doosra admin account create karein. Uske baad aap usko report send kar sakenge.")
-    else:
-        admin_map = {f'{item["name"]} ({item["email"]})': item for item in other_admins}
-        with st.form("send_admin_report_form"):
-            recipient_label = st.selectbox("Send to admin", list(admin_map.keys()))
-            report_title = st.text_input("Report title", placeholder="Daily performance report")
-            report_message = st.text_area("Message / report details", height=130)
-            report_file = st.file_uploader(
-                "Attach report file (optional)",
-                type=["pdf", "csv", "xlsx", "txt", "png", "jpg", "jpeg"]
-            )
-            send_report_submit = st.form_submit_button("Send report")
-        if send_report_submit:
-            file_bytes = report_file.getvalue() if report_file else None
-            file_name = report_file.name if report_file else ""
-            if file_bytes and len(file_bytes) > 10 * 1024 * 1024:
-                st.error("Attachment 10 MB se chhoti honi chahiye.")
-            else:
-                recipient = admin_map[recipient_label]
-                ok, msg = db.send_admin_report(
-                    st.session_state.admin_user["tenant_id"],
-                    recipient["tenant_id"],
-                    report_title,
-                    report_message,
-                    file_name,
-                    file_bytes
-                )
-                st.success(msg) if ok else st.error(msg)
+        broadcast_date = st.selectbox("Submission date", broadcast_dates, key="seller_broadcast_date")
+        status_options = ["All statuses", "Good", "Bad / Returned", "Pending", "Duplicate", "Archived"]
+        broadcast_status = st.selectbox("Include account status", status_options, key="seller_broadcast_status")
+        preview_rows = db.get_seller_broadcast_preview(broadcast_date, broadcast_status)
+        if preview_rows:
+            preview_df = pd.DataFrame(preview_rows)
+            preview_df = preview_df.rename(columns={"seller_name": "Seller", "email": "Account email", "status": "Status", "defect_reason": "Reason"})
+            st.caption(f'{len(preview_rows)} matching accounts across {preview_df["Seller"].nunique()} sellers.')
+            st.dataframe(preview_df[["Seller", "Account email", "Status", "Reason"]], use_container_width=True, hide_index=True)
+            st.warning("Har seller ko sirf uske apne accounts ki report milegi. Duplicate detection ki internal details sellers se hidden rahengi.")
+            if st.button("Send report to all matching sellers", type="primary", use_container_width=True):
+                ok, message, results = db.send_seller_broadcast_report(broadcast_date, broadcast_status)
+                st.success(message) if ok else st.warning(message)
                 if ok:
-                    st.rerun()
-
-    st.markdown("### Inbox & sent reports")
-    shared_reports = db.get_admin_reports(st.session_state.admin_user["tenant_id"])
-    unread_reports = sum(1 for x in shared_reports if x["recipient_tenant_id"] == st.session_state.admin_user["tenant_id"] and not x.get("read_at"))
-    st.metric("Unread internal reports", unread_reports)
-    if not shared_reports:
-        st.info("Abhi koi internal report receive ya send nahi hui.")
-    for report in shared_reports:
-        received = report["recipient_tenant_id"] == st.session_state.admin_user["tenant_id"]
-        direction = "Received from" if received else "Sent to"
-        other_name = report["sender_name"] if received else report["recipient_name"]
-        with st.expander(f'#{report["id"]} · {report["title"]} · {direction} {other_name} · {report["created_at"]}'):
-            st.write(report.get("message") or "No message")
-            if received and not report.get("read_at"):
-                if st.button("Mark as read", key=f'admin_report_read_{report["id"]}'):
-                    db.mark_admin_report_read(report["id"], st.session_state.admin_user["tenant_id"])
-                    st.rerun()
-            elif received:
-                st.caption(f'Read · {report["read_at"]}')
-            if report.get("attachment_name") and report.get("attachment_data") is not None:
-                attachment = bytes(report["attachment_data"])
-                st.download_button(
-                    f'Download {report["attachment_name"]}',
-                    data=attachment,
-                    file_name=report["attachment_name"],
-                    key=f'admin_report_download_{report["id"]}'
-                )
-
+                    st.dataframe(pd.DataFrame(results), use_container_width=True, hide_index=True)
+        else:
+            st.info("Is date aur status ke liye koi account nahi mila.")
