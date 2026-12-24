@@ -267,6 +267,14 @@ elif page == "Seller Management":
         c3.metric("Account / IBAN",sel["payout_account"] or "Not set")
         seller_phone = "".join(ch for ch in str(sel.get("whatsapp") or "") if ch.isdigit())
         st.markdown(f'**WhatsApp:** {sel.get("whatsapp") or "Not provided"}' + (f' · [Contact seller](https://wa.me/{seller_phone})' if seller_phone else ""))
+        with st.form(f'edit_seller_whatsapp_{sel["tenant_id"]}'):
+            wa_edit = st.text_input("Seller WhatsApp (country code required)", value=sel.get("whatsapp") or "")
+            save_wa = st.form_submit_button("Update WhatsApp number")
+        if save_wa:
+            ok, msg = db.update_seller_whatsapp(sel["tenant_id"], wa_edit)
+            st.success(msg) if ok else st.error(msg)
+            if ok:
+                st.rerun()
         col_r,col_d = st.columns([1.5,1])
         with col_r:
             st.markdown("### Update seller rate")
@@ -308,11 +316,13 @@ elif page == "Seller Management":
             day_good = sum(1 for x in day_accounts if x["status"] == "good")
             day_returned = sum(1 for x in day_accounts if x["status"] == "returned")
             day_pending = sum(1 for x in day_accounts if x["status"] == "pending")
-            d1,d2,d3,d4 = st.columns(4)
+            day_duplicates = sum(1 for x in day_accounts if x["status"] == "duplicate")
+            d1,d2,d3,d4,d5 = st.columns(5)
             d1.metric("Total", day_total)
             d2.metric("Good", day_good)
             d3.metric("Returned", day_returned)
             d4.metric("Pending", day_pending)
+            d5.metric("Duplicates", day_duplicates)
             st.markdown("#### Returned accounts & reasons")
             returned_rows = [x for x in day_accounts if x["status"] == "returned"]
             if returned_rows:
@@ -540,6 +550,8 @@ elif page == "Admin Reports":
 
     st.markdown("### Inbox & sent reports")
     shared_reports = db.get_admin_reports(st.session_state.admin_user["tenant_id"])
+    unread_reports = sum(1 for x in shared_reports if x["recipient_tenant_id"] == st.session_state.admin_user["tenant_id"] and not x.get("read_at"))
+    st.metric("Unread internal reports", unread_reports)
     if not shared_reports:
         st.info("Abhi koi internal report receive ya send nahi hui.")
     for report in shared_reports:
