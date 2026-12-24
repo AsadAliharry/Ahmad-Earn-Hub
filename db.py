@@ -1044,10 +1044,24 @@ def get_duplicate_events(tenant_id: Optional[str] = None, unreviewed_only: bool 
     cur = conn.cursor()
     query = """
         SELECT d.*, current_seller.name AS seller_name, current_seller.whatsapp AS seller_whatsapp,
-               previous_seller.name AS previous_seller_name
+               previous_seller.name AS previous_seller_name,
+               COALESCE(previous_account.status, d.previous_status) AS latest_previous_status,
+               COALESCE(previous_report.id, d.previous_report_id) AS latest_previous_report_id,
+               COALESCE(previous_report.good_count, d.previous_good_count) AS latest_previous_good_count,
+               COALESCE(previous_report.bad_count, d.previous_bad_count) AS latest_previous_bad_count,
+               COALESCE(previous_report.payout_amount, d.previous_payout) AS latest_previous_payout,
+               COALESCE(previous_report.payout_status, d.previous_payout_status) AS latest_previous_payout_status
         FROM duplicate_events d
         JOIN users current_seller ON current_seller.tenant_id = d.tenant_id
         JOIN users previous_seller ON previous_seller.tenant_id = d.previous_tenant_id
+        LEFT JOIN accounts previous_account ON previous_account.id = d.previous_account_id
+        LEFT JOIN (
+            SELECT DISTINCT ON (tenant_id, report_date)
+                   tenant_id, report_date, id, good_count, bad_count, payout_amount, payout_status
+            FROM reports ORDER BY tenant_id, report_date, id DESC
+        ) previous_report
+          ON previous_report.tenant_id = d.previous_tenant_id
+         AND previous_report.report_date = d.previous_submit_date
         WHERE 1=1
     """
     params = []
