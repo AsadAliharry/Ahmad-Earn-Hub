@@ -304,6 +304,13 @@ elif page == "Reports & History":
                     mime="application/pdf",
                     key=f'receipt_pdf_{r["id"]}'
                 )
+                report_accounts = db.get_accounts(tenant_id=tid, submit_date=r["report_date"], include_archived=True)
+                good_emails = [x["email"] for x in report_accounts if x["status"] == "good"]
+                if good_emails:
+                    good_text = "\n".join(good_emails)
+                    st.markdown(f"**Good / Approved Accounts ({len(good_emails)}):**")
+                    st.code(good_text, language=None)
+                    st.download_button("📄 Download Good List (TXT)", data=good_text, file_name=f'good_{r["report_date"]}.txt', mime="text/plain", key=f'dl_good_{r["id"]}')
                 if r["bad_emails_json"]:
                     st.markdown("**Returned / Bad Emails (with Reason):**")
                     st.code(r["bad_emails_json"], language=None)
