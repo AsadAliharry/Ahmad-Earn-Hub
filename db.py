@@ -873,7 +873,7 @@ def send_seller_broadcast_report(target_date: str, status_filter: str = "All sta
     sent = []
     try:
         for tenant_id, item in grouped.items():
-            account_lines = "\\n".join(item["lines"])
+            account_lines = "\n".join(item["lines"])
             title = f"Account Report - {target_date} ({status_filter})"
             cur.execute("""
                 INSERT INTO seller_broadcast_reports (
