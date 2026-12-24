@@ -232,7 +232,7 @@ if page == "Overview":
             st.session_state["admin_nav_jump"]="Database History"; st.rerun()
 
 elif page == "Bulk Dispatch":
-    st.markdown('<div class="hero"><h2>Bulk Dispatch</h2><p>Select an order, paste each account email with its Good/Bad status, and send seller reports in one step.</p></div>', unsafe_allow_html=True)
+    st.markdown('<div class="hero"><h2>Bulk Dispatch</h2><p>Paste only Bad account emails with their reasons. All other eligible accounts in the selected order will automatically be marked Good.</p></div>', unsafe_allow_html=True)
 
     current_order = db.get_active_order_number()
     with st.expander("Order number for new seller submissions"):
@@ -259,57 +259,49 @@ elif page == "Bulk Dispatch":
         sellers_count = len({row["tenant_id"] for row in order_rows})
         st.caption(f"Order #{selected_order} · {len(order_rows)} accounts · {sellers_count} sellers")
 
-        st.markdown("### Enter account status")
+        st.markdown("### Paste Bad emails with reasons")
         st.text_area(
-            "Paste emails with status — one account per line",
+            "Bad accounts only — one email and exact reason per line",
             height=230,
             key=f"bulk_order_statuses_{selected_order}",
-            placeholder="good1@example.com | Good\nbad1@example.com | Bad | Wrong password\nbad2@example.com | Bad | Disabled / Banned",
-            help="Har account ka status likhein. Good ke liye: email | Good. Bad ke liye: email | Bad | reason. Bad reason zaroor likhein.",
+            placeholder="akscnaono@gmail.com qr\nlkkjancca@gmail.com wrong pass\nakcnaono@gmail.com verify\nkjancanoi@gmail.com wrong pass",
+            help="Sirf Bad accounts likhein. Email ke baad space de kar exact reason likhein. Jo email yahan nahi hogi, woh eligible account Good count hoga.",
         )
-        status_text = st.session_state.get(f"bulk_order_statuses_{selected_order}", "")
-        st.caption("Reports selected Order Number ke tamam sellers ko unki original submission date ke mutabiq alag alag send hongi.")
+        bad_text = st.session_state.get(f"bulk_order_statuses_{selected_order}", "")
+        st.caption("Selected Order Number ke tamam sellers ko unki original submission date ke mutabiq alag reports milengi. Bad list mein na hone wale eligible accounts automatically Good honge.")
 
-        if st.button("Save statuses & Send All Seller Reports", type="primary", use_container_width=True, key=f"bulk_send_{selected_order}"):
-            parsed_statuses = {}
+        if st.button("Save Bad reasons & Send All Seller Reports", type="primary", use_container_width=True, key=f"bulk_send_{selected_order}"):
+            bad_reasons = {}
             parse_errors = []
-            for line_no, raw_line in enumerate((status_text or "").splitlines(), start=1):
+            for line_no, raw_line in enumerate((bad_text or "").splitlines(), start=1):
                 line = raw_line.strip()
                 if not line:
                     continue
                 match = EMAIL_RE.search(line)
                 if not match:
-                    parse_errors.append(f"Line {line_no}: email nahi mila.")
+                    parse_errors.append(f"Line {line_no}: valid email nahi mila.")
                     continue
                 email_addr = match.group(0).lower()
-                if email_addr in parsed_statuses:
+                reason = line[match.end():].strip()
+                reason = re.sub(r"^[\\s:|,;—–]+", "", reason).strip()
+                if not reason:
+                    parse_errors.append(f"Line {line_no}: {email_addr} ke aage Bad reason zaroor likhein.")
+                    continue
+                if email_addr in bad_reasons:
                     parse_errors.append(f"Line {line_no}: {email_addr} do baar enter hua hai.")
                     continue
-                rest = line[match.end():].strip()
-                rest = re.sub(r"^[\s:|,;—–]+", "", rest).strip()
-                parts = [part.strip() for part in rest.split("|")]
-                status_value = (parts[0] if parts else "").lower()
-                if status_value in ("good", "approved"):
-                    parsed_statuses[email_addr] = {"status": "good", "reason": ""}
-                elif status_value in ("bad", "returned"):
-                    reason = "|".join(parts[1:]).strip() if len(parts) > 1 else ""
-                    if not reason:
-                        parse_errors.append(f"Line {line_no}: Bad email ke saath reason zaroor likhein.")
-                    else:
-                        parsed_statuses[email_addr] = {"status": "returned", "reason": reason}
-                else:
-                    parse_errors.append(f"Line {line_no}: status Good ya Bad hona chahiye.")
+                bad_reasons[email_addr] = reason
 
+            order_emails = {str(row["email"]).lower() for row in order_rows}
+            unmatched = sorted(set(bad_reasons) - order_emails)
             if parse_errors:
-                st.error("Entry check karein:\n" + "\n".join(parse_errors[:15]))
-            elif not parsed_statuses:
-                st.warning("Pehle email aur uska Good/Bad status enter karein.")
+                st.error("Entry check karein:\\n" + "\\n".join(parse_errors[:15]))
+            elif unmatched:
+                st.error("Yeh emails selected Order Number mein nahi milin: " + ", ".join(unmatched))
             else:
-                saved = db.apply_order_statuses(selected_order, parsed_statuses)
+                saved = db.apply_order_bad_reasons(selected_order, bad_reasons)
                 if saved.get("unmatched"):
                     st.error("Yeh emails selected Order Number mein nahi milin: " + ", ".join(saved["unmatched"]))
-                elif saved.get("missing"):
-                    st.error(f'{len(saved["missing"])} accounts ka status missing hai. Reports send karne se pehle har account ka Good/Bad status enter karein. Missing examples: ' + ", ".join(saved["missing"][:10]))
                 else:
                     ok, message, results = db.dispatch_order_reports(selected_order)
                     if ok:
@@ -321,8 +313,8 @@ elif page == "Bulk Dispatch":
                             for item in results:
                                 phone = db.normalize_whatsapp(item.get("whatsapp") or "")
                                 if phone:
-                                    msg = f'Ahmad Earn Hub Order #{selected_order}: Date {item["date"]}, Total {item.get("total", 0)}, Good {item.get("good", 0)}, Bad {item.get("bad", 0)}, Payment PKR {item.get("payout", 0):,.2f}. Please check your Seller Reports.'
-                                    st.markdown(f'- **{item["seller"]}** · [Open WhatsApp report](https://wa.me/{phone}?text={quote(msg)})')
+                                    msg = f'Ahmad Earn Hub Order #{selected_order}: Date {item["date"]}, Total {item.get("total", 0)}, Good {item.get("good", 0)}, Bad {item.get("bad", 0)}, Payment PKR {item.get("payout", 0):,.2f}. Your detailed report is available in Seller Portal → Reports & History.'
+                                    st.markdown(f'- **{item["seller"]}** · [Send report notification on WhatsApp](https://wa.me/{phone}?text={quote(msg)})')
                                 else:
                                     st.caption(f'{item["seller"]}: WhatsApp number missing.')
                     else:
