@@ -550,34 +550,66 @@ elif page == "Seller Chat":
                 st.rerun()
 
 elif page == "Admin Reports":
-    st.markdown('<div class="hero"><h2>Seller Account Reports</h2><p>Select a submission date and mail status. Each seller receives only their own accounts for that date.</p></div>', unsafe_allow_html=True)
-    report_dates = db.get_available_dates()
-    if not report_dates:
-        st.info("Abhi kisi seller ne accounts upload nahi kiye.")
+    st.markdown('<div class="hero"><h2>Order Reports</h2><p>Set your active order number, paste only Bad emails with their exact reasons, then send reports to every seller in that order.</p></div>', unsafe_allow_html=True)
+    current_order = db.get_active_order_number()
+    st.markdown("### Active Order Number")
+    with st.form("active_order_number_form"):
+        new_order = st.text_input("Order Number (Admin controlled)", value=current_order, max_chars=40)
+        save_order = st.form_submit_button("Save Active Order Number", type="primary")
+    if save_order:
+        ok, msg = db.set_active_order_number(new_order)
+        st.success(msg) if ok else st.error(msg)
+        if ok:
+            st.rerun()
+
+    order_numbers = db.get_order_numbers()
+    if not order_numbers:
+        st.info("Abhi koi account submission nahi hui.")
     else:
-        report_date = st.selectbox("Mails submission date", report_dates, key="seller_broadcast_date")
-        status_options = ["All statuses", "Good", "Bad / Returned", "Pending", "Duplicate"]
-        report_status = st.selectbox("Mail status", status_options, key="seller_broadcast_status")
-        report_rows = db.get_seller_broadcast_preview(report_date, report_status)
-        if report_rows:
-            report_df = pd.DataFrame(report_rows).rename(columns={
-                "seller_name": "Seller",
-                "email": "Email",
-                "status": "Status",
-                "defect_reason": "Reason"
-            })
-            st.caption(f'{len(report_rows)} mails found across {report_df["Seller"].nunique()} sellers for {report_date}.')
-            st.dataframe(report_df[["Seller", "Email", "Status", "Reason"]], use_container_width=True, hide_index=True)
-            st.info("Send karne par har seller ko sirf uski apni emails ki date-wise report milegi. Internal duplicate flags sellers ko reveal nahi honge.")
-            if st.button("Send report to all sellers", type="primary", use_container_width=True, key="send_seller_broadcast"):
-                try:
-                    ok, message, results = db.send_seller_broadcast_report(report_date, report_status)
+        selected_order = st.selectbox("Select Order Number to report", order_numbers,
+                                      index=order_numbers.index(current_order) if current_order in order_numbers else 0,
+                                      key="admin_report_order")
+        order_rows = db.get_order_accounts(selected_order)
+        sellers_count = len({r["tenant_id"] for r in order_rows})
+        st.caption(f"Order #{selected_order} · {len(order_rows)} accounts · {sellers_count} sellers · Multiple submission dates can belong to this same order.")
+        with st.container(border=True):
+            st.markdown("### Paste Bad emails with reasons")
+            bad_box = st.text_area("One Bad email per line — reason is required", height=190,
+                                   placeholder="bad1@example.com wrong password\nbad2@example.com verified\nbad3@example.com invalid account",
+                                   key=f"order_bad_box_{selected_order}")
+            st.caption("Only emails written here with a reason are marked Bad. All other non-duplicate accounts in this Order Number are marked Good. The reason is sent exactly as typed.")
+            if st.button("Save statuses and send report to all sellers", type="primary", use_container_width=True, key=f"send_order_{selected_order}"):
+                bad_map = {email: reason for email, reason in parse_bad_emails_with_reasons(bad_box or "", "").items() if reason.strip()}
+                unmatched = set(bad_map) - {r["email"].lower() for r in order_rows}
+                if unmatched:
+                    st.error("Some pasted emails do not belong to this Order Number: " + ", ".join(sorted(unmatched)))
+                else:
+                    saved = db.apply_order_bad_reasons(selected_order, bad_map)
+                    ok, message, results = db.dispatch_order_reports(selected_order)
                     if ok:
                         st.success(message)
-                        st.dataframe(pd.DataFrame(results), use_container_width=True, hide_index=True)
+                        if results:
+                            result_df = pd.DataFrame(results)
+                            st.dataframe(result_df.drop(columns=["whatsapp"], errors="ignore"), use_container_width=True, hide_index=True)
+                            st.markdown("### Seller WhatsApp report links")
+                            for item in results:
+                                phone = db.normalize_whatsapp(item.get("whatsapp") or "")
+                                if phone:
+                                    msg = f'Ahmad Earn Hub Order #{selected_order}: Date {item["date"]}, Total {item.get("total", 0)}, Good {item.get("good", 0)}, Bad {item.get("bad", 0)}, Payment PKR {item.get("payout", 0):,.2f}. Please check your Seller Reports.'
+                                    st.markdown(f'- **{item["seller"]}** · [Open WhatsApp report](https://wa.me/{phone}?text={quote(msg)})')
+                        if saved["unmatched"]:
+                            st.warning("Unmatched pasted emails: " + ", ".join(saved["unmatched"]))
                     else:
                         st.warning(message)
-                except Exception as exc:
-                    st.error(f"Report send nahi ho saki: {exc}")
-        else:
-            st.info("Is date aur status ke liye koi mail nahi mili.")
+
+        st.markdown("### Live Order Dashboard")
+        live_rows = db.get_order_accounts(selected_order)
+        if live_rows:
+            live_df = pd.DataFrame(live_rows)
+            live_df["Good"] = live_df["status"].eq("good").astype(int)
+            live_df["Bad"] = live_df["status"].eq("returned").astype(int)
+            dash = live_df.groupby(["tenant_id", "seller_name", "submit_date", "custom_rate"], as_index=False).agg(
+                Total=("email", "count"), Good=("Good", "sum"), Bad=("Bad", "sum"))
+            dash["Payment PKR"] = dash["Good"] * dash["custom_rate"]
+            st.dataframe(dash.drop(columns=["tenant_id"]), use_container_width=True, hide_index=True)
+            st.caption("Pending/duplicate accounts are not counted as payable Good. Reports remain separated by each seller and original submission date.")
