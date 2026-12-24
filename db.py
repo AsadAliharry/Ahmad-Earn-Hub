@@ -919,6 +919,79 @@ def apply_order_bad_reasons(order_number: str, bad_reasons: Dict[str, str]) -> D
         cur.close(); conn.close()
 
 
+
+def dispatch_order_reports(order_number: str) -> Tuple[bool, str, List[Dict]]:
+    """Create one date-specific report per seller within an Admin-selected order number."""
+    conn = get_conn(); cur = conn.cursor()
+    now = datetime.now(PKT).strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("ORDER-DISPATCH:" + order_number,))
+        cur.execute("""
+            SELECT a.tenant_id, u.name AS seller_name, u.custom_rate, u.whatsapp,
+                   a.submit_date, a.email, a.status, a.defect_reason
+            FROM accounts a JOIN users u ON u.tenant_id = a.tenant_id
+            WHERE a.order_number = %s
+            ORDER BY a.submit_date, u.name, a.id
+            FOR UPDATE OF a
+        """, (order_number,))
+        rows = cur.fetchall()
+        if not rows:
+            return False, "Is Order Number ke accounts nahi mile.", []
+        groups = {}
+        for row in rows:
+            key = (row["tenant_id"], row["submit_date"])
+            groups.setdefault(key, {"seller": row["seller_name"], "rate": float(row["custom_rate"]),
+                                    "whatsapp": row["whatsapp"], "rows": []})
+            groups[key]["rows"].append(row)
+        results = []
+        for (tenant_id, target_date), item in groups.items():
+            cur.execute("SELECT id FROM reports WHERE tenant_id = %s AND report_date = %s AND order_number = %s LIMIT 1",
+                        (tenant_id, target_date, order_number))
+            existing = cur.fetchone()
+            if existing:
+                results.append({"seller": item["seller"], "date": target_date, "order_number": order_number,
+                                "status": "Already sent", "report_id": existing["id"]})
+                continue
+            account_rows = item["rows"]
+            normal_rows = [x for x in account_rows if x["status"] not in ("duplicate", "archived")]
+            pending = [x for x in normal_rows if x["status"] == "pending"]
+            if pending:
+                conn.rollback()
+                return False, f'{item["seller"]} ke {len(pending)} accounts abhi Pending hain. Pehle Order Report box se reasons/status save karein.', []
+            good = [x for x in normal_rows if x["status"] == "good"]
+            bad = [x for x in normal_rows if x["status"] == "returned"]
+            total_count = len(account_rows)
+            payout = round(len(good) * item["rate"], 2)
+            bad_lines = [f'{x["email"]} | {x["defect_reason"]}' for x in bad]
+            report_status = "has_defects" if bad else "all_good"
+            message = (f"Order #{order_number} · {target_date}: Total {total_count} | Good {len(good)} | Bad {len(bad)} | Payment PKR {payout:,.2f}.")
+            cur.execute("""
+                INSERT INTO reports (tenant_id, report_date, report_day, total_count, good_count,
+                    bad_count, rate_applied, payout_amount, status, message, bad_emails_json, created_at, order_number)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
+            """, (tenant_id, target_date, datetime.strptime(target_date, "%Y-%m-%d").strftime("%A"),
+                  total_count, len(good), len(bad), item["rate"], payout, report_status,
+                  message, "\n".join(bad_lines), now, order_number))
+            report_id = cur.fetchone()["id"]
+            seller_lines = [f'{x["email"]} | Good' for x in good] + [f'{x["email"]} | Bad | {x["defect_reason"]}' for x in bad]
+            cur.execute("""
+                INSERT INTO seller_broadcast_reports
+                    (tenant_id, report_date, report_day, status_filter, title, account_lines, account_count, created_at)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+            """, (tenant_id, target_date, datetime.strptime(target_date, "%Y-%m-%d").strftime("%A"),
+                  "Order " + order_number, f"Order #{order_number} Account Report",
+                  "\n".join(seller_lines), len(seller_lines), now))
+            results.append({"seller": item["seller"], "date": target_date, "total": total_count,
+                            "good": len(good), "bad": len(bad), "rate": item["rate"], "payout": payout,
+                            "whatsapp": item["whatsapp"], "report_id": report_id, "status": "Sent"})
+        conn.commit(); st.cache_data.clear()
+        return True, f"Order #{order_number}: {len(results)} seller/date reports processed.", results
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+
 def get_seller_broadcast_preview(target_date: str, status_filter: str = "All statuses") -> List[Dict]:
     allowed = {"All statuses", "Good", "Bad / Returned", "Pending", "Duplicate", "Archived"}
     if status_filter not in allowed:
